@@ -2,15 +2,18 @@ import { initializeApp, getApps } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
-const config = {
- apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
- authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
- projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
- appId: import.meta.env.VITE_FIREBASE_APP_ID,
- messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID
+// Firebase Web App configuration. These values are public client identifiers,
+// not service-account credentials. Protect access with Firestore Rules and Auth.
+const firebaseConfig = {
+  apiKey: "AIzaSyAKwDDY8goqv_ueIjCmtTum5f4mf10FZmU",
+  authDomain: "secret-santa-2027-badf8.firebaseapp.com",
+  projectId: "secret-santa-2027-badf8",
+  messagingSenderId: "920130262305",
+  appId: "1:920130262305:web:1c5b4b1b708a5e4fca9a60"
 };
-const configured = Boolean(config.apiKey && config.authDomain && config.projectId && config.appId);
-export const firebaseApp = configured ? (getApps()[0] ?? initializeApp(config)) : null;
-export const auth = firebaseApp ? getAuth(firebaseApp) : null;
-export const db = firebaseApp ? getFirestore(firebaseApp) : null;
-export const isFirebaseConfigured = configured;
+
+// Storage is intentionally not initialized under the strict no-billing policy.
+export const firebaseApp = getApps()[0] ?? initializeApp(firebaseConfig);
+export const auth = getAuth(firebaseApp);
+export const db = getFirestore(firebaseApp);
+export const isFirebaseConfigured = true;
