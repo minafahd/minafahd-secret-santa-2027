@@ -1,5 +1,5 @@
 {
   "projects": {
-    "default": "secret-santa-2027-badf8"
+    "default": "YOUR_FIREBASE_PROJECT_ID"
   }
 }
