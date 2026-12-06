@@ -162,3 +162,12 @@ textarea.form-input{resize:vertical;line-height:1.8}
 .secret-chat-compose textarea{flex:1;min-width:0;resize:vertical;border:1px solid #d9dfe6;border-radius:12px;padding:10px 12px;font:inherit;font-size:13px;outline:none}
 .secret-chat-compose textarea:focus{border-color:#205a43;box-shadow:0 0 0 3px #205a4318}
 @media(max-width:700px){.circles-intro{align-items:flex-start;flex-direction:column}.circle-workspace{grid-template-columns:1fr}.circle-members-grid{grid-template-columns:1fr}.circle-member-toolbar{align-items:flex-start;flex-direction:column}.secret-chat-layout{grid-template-columns:1fr}.secret-chat-threads{max-height:230px}.secret-chat-messages{max-height:300px}.secret-chat-compose{align-items:stretch;flex-direction:column}.secret-chat-compose .primary-button{justify-content:center}}
+
+
+.role-row-select{width:100%;min-width:185px;border:1px solid #d9dfe6;border-radius:10px;background:#fff;padding:8px 10px;font:inherit;font-size:12px;color:#24334a}
+.role-row-select:disabled{background:#f1f3f4;color:#8993a2}
+.admin-user-roles-table{min-width:1060px}
+.circle-delete-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid #f0e1df}
+.circle-delete-row small{color:#8993a2;font-size:11px}
+.swap-instructions{margin:0 0 10px;border:1px solid #dce9df;border-radius:12px;background:#f0f7f1;padding:12px 14px;color:#205a43;font-size:12px;line-height:1.9}
+.swap-draw-button{border-color:#205a43!important;color:#205a43!important;background:#edf6ef!important}
