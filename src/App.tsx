@@ -561,15 +561,17 @@ function AdminCircles() {
             </div>
             {previewError && <div className="notice-error"><CircleAlert size={18}/>{previewError}</div>}
             {previewLoading ? <p className="circle-helper">جاري تحميل التوزيع...</p> : assignments.length === 0 ? <p className="admin-empty">لا يوجد توزيع محفوظ لهذه الدائرة.</p> :
-              <p className="swap-instructions">طريقة التبديل: ضع علامة في خانة «اختيار للتبديل» أمام صفّين مختلفين، ثم اضغط زر «بدّل المستلمين» أسفل الجدول. الشخصان سيحتفظان بأسمائهما، لكن كل واحد سيأخذ مستلم الشخص الآخر.</p>
-              <div className="admin-table-wrap draw-preview-table"><table className="admin-table">
-                <thead><tr><th>اختيار للتبديل</th><th>الشخص الذي سيهدي</th><th>الشخص الذي سيستلم الهدية</th></tr></thead>
-                <tbody>{assignments.map(assignment => <tr key={assignment.giverUid}>
-                  <td><input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
-                  <td><b>{assignment.giverName}</b><small dir="ltr">@{assignment.giverUsername}</small></td>
-                  <td><b>{assignment.receiverName}</b><small dir="ltr">@{assignment.receiverUsername}</small></td>
-                </tr>)}</tbody>
-              </table></div>}
+              <>
+                <p className="swap-instructions">طريقة التبديل: ضع علامة في خانة «اختيار للتبديل» أمام صفّين مختلفين، ثم اضغط زر «بدّل المستلمين» أسفل الجدول. الشخصان سيحتفظان بأسمائهما، لكن كل واحد سيأخذ مستلم الشخص الآخر.</p>
+                <div className="admin-table-wrap draw-preview-table"><table className="admin-table">
+                  <thead><tr><th>اختيار للتبديل</th><th>الشخص الذي سيهدي</th><th>الشخص الذي سيستلم الهدية</th></tr></thead>
+                  <tbody>{assignments.map(assignment => <tr key={assignment.giverUid}>
+                    <td><input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
+                    <td><b>{assignment.giverName}</b><small dir="ltr">@{assignment.giverUsername}</small></td>
+                    <td><b>{assignment.receiverName}</b><small dir="ltr">@{assignment.receiverUsername}</small></td>
+                  </tr>)}</tbody>
+                </table></div>
+              </>}
             {selectedCircle.publishedAt ? <p className="circle-helper">تم نشر النتيجة. ظهرت لكل مشارك نتيجته الخاصة وأصبحت المحادثات متاحة.</p> :
               <div className="circle-actions">
                 <button className="secondary-button swap-draw-button" type="button" disabled={working || selectedGivers.length !== 2} onClick={() => void swapSelectedAssignments()}>بدّل المستلمين للشخصين المختارين ({selectedGivers.length}/2)</button>
