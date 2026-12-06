@@ -255,7 +255,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
                       .map(status => <button key={status} className={"admin-action admin-action-" + status} type="button" disabled={workingUid === participant.uid} onClick={() => void changeStatus(participant, status)}>
                         {status === "approved" ? "موافقة" : status === "rejected" ? "رفض" : "إيقاف"}
                       </button>)}
-                    <button className="admin-action admin-action-approved" type="button" disabled={workingUid === participant.uid} onClick={() => void resetParticipantPassword(participant)} title="إعادة تعيين كلمة المرور">
+                    <button className="admin-action admin-action-approved" type="button" disabled={workingUid === participant.uid || participant.uid === currentUid} onClick={() => void resetParticipantPassword(participant)} title="إعادة تعيين كلمة المرور">
                       <KeyRound size={13}/> كلمة مرور جديدة
                     </button>
                     <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === participant.uid} onClick={() => void removeParticipant(participant)} title="حذف حساب المشارك">
