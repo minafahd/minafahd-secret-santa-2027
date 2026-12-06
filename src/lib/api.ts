@@ -1,7 +1,7 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://secret-santa-2027-api.secret-santa-2027-badf8.workers.dev").replace(/\/$/, "");
 const SESSION_KEY = "secretSanta2027Session";
 
-export type AdminRole = "participant" | "super_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
+export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
 export type RegistrationStatus = "incomplete" | "pending" | "approved" | "rejected" | "suspended";
 export type AdminParticipantStatus = Exclude<RegistrationStatus, "incomplete">;
 
@@ -49,6 +49,7 @@ export type AdminCircle = {
   status: "open" | "drawing" | "drawn" | "cancelled";
   createdAt: number;
   drawnAt: number | null;
+  publishedAt: number | null;
   memberCount: number;
   members: AdminCircleMember[];
 };
@@ -58,6 +59,40 @@ export type MySecretAssignment = {
   isTest: boolean;
   drawnAt: number;
   recipient: { fullName: string; initialWishlist: string };
+};
+export type AdminCircleAssignment = {
+  giverUid: string;
+  giverUsername: string;
+  giverName: string;
+  receiverUid: string;
+  receiverUsername: string;
+  receiverName: string;
+};
+export type AdminRoleEntry = {
+  uid: string;
+  username: string;
+  fullName: string;
+  role: Exclude<AdminRole, "participant">;
+  isActive: boolean;
+  grantedAt: number;
+};
+export type SecretChatThread = {
+  circleId: string;
+  giverUid: string;
+  receiverUid: string;
+  threadId: string;
+  circleName: string;
+  isTest: boolean;
+  threadType: "outgoing" | "incoming";
+  partnerName: string;
+  lastMessage: string;
+  lastMessageAt: number | null;
+};
+export type SecretChatMessage = {
+  id: string;
+  senderLabel: string;
+  body: string;
+  createdAt: number;
 };
 
 type AuthResponse = { ok: boolean; sessionToken: string; profile: ParticipantProfile };
@@ -152,6 +187,61 @@ export async function updateParticipantStatus(
   return request<{ ok: boolean; participant: AdminParticipant }>("/admin/participants/status", {
     method: "POST",
     body: JSON.stringify({ uid, status, reason })
+  });
+}
+
+export async function getAdminRoles(): Promise<{ ok: boolean; admins: AdminRoleEntry[] }> {
+  return request<{ ok: boolean; admins: AdminRoleEntry[] }>("/admin/roles");
+}
+
+export async function changeAdminRole(data: {
+  action: "grant" | "revoke";
+  username?: string;
+  role?: "event_admin" | "registration_admin" | "circle_admin";
+  uid?: string;
+}): Promise<{ ok: boolean; admin?: AdminRoleEntry }> {
+  return request<{ ok: boolean; admin?: AdminRoleEntry }>("/admin/roles", {
+    method: "POST",
+    body: JSON.stringify(data)
+  });
+}
+
+export async function getAdminCircleAssignments(circleId: string): Promise<{
+  ok: boolean;
+  circle: { id: string; name: string; publishedAt: number | null };
+  assignments: AdminCircleAssignment[];
+}> {
+  const params = new URLSearchParams({ circleId });
+  return request("/admin/circles/assignments?" + params.toString());
+}
+
+export async function swapAdminCircleAssignments(circleId: string, giverA: string, giverB: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/admin/circles/swap", {
+    method: "POST",
+    body: JSON.stringify({ circleId, giverA, giverB })
+  });
+}
+
+export async function publishAdminCircleDraw(circleId: string): Promise<{ ok: boolean; publishedAt: number; participantCount: number }> {
+  return request<{ ok: boolean; publishedAt: number; participantCount: number }>("/admin/circles/publish", {
+    method: "POST",
+    body: JSON.stringify({ circleId })
+  });
+}
+
+export async function getMyChatThreads(): Promise<{ ok: boolean; threads: SecretChatThread[] }> {
+  return request<{ ok: boolean; threads: SecretChatThread[] }>("/chat/threads");
+}
+
+export async function getChatMessages(circleId: string, giverUid: string): Promise<{ ok: boolean; messages: SecretChatMessage[] }> {
+  const params = new URLSearchParams({ circleId, giverUid });
+  return request<{ ok: boolean; messages: SecretChatMessage[] }>("/chat/messages?" + params.toString());
+}
+
+export async function sendChatMessage(circleId: string, giverUid: string, message: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/chat/messages", {
+    method: "POST",
+    body: JSON.stringify({ circleId, giverUid, message })
   });
 }
 
