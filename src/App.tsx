@@ -64,7 +64,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   });
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("pending");
+  const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("all");
   const [genderFilter, setGenderFilter] = useState<"all" | Gender>("all");
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -168,13 +168,13 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
             </select>
           </label>
           <button className="primary-button admin-search-button" type="submit">بحث</button>
-          <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); setStatusFilter("pending"); setGenderFilter("all"); setPage(1); setRefresh(value => value + 1); }}>إعادة ضبط</button>
+          <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); setStatusFilter("all"); setGenderFilter("all"); setPage(1); setRefresh(value => value + 1); }}>إعادة ضبط</button>
         </form>
 
         {adminError && <div className="notice-error"><CircleAlert size={18}/>{adminError}</div>}
 
         <div className="admin-table-header">
-          <h2>طلبات الاشتراك</h2>
+          <h2>قائمة المشاركين</h2>
           <span>{total} نتيجة</span>
         </div>
         <div className="admin-table-wrap">
