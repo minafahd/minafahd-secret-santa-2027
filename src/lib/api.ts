@@ -1,6 +1,10 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://secret-santa-2027-api.secret-santa-2027-badf8.workers.dev").replace(/\/$/, "");
 const SESSION_KEY = "secretSanta2027Session";
 
+export type AdminRole = "participant" | "super_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
+export type RegistrationStatus = "incomplete" | "pending" | "approved" | "rejected" | "suspended";
+export type AdminParticipantStatus = Exclude<RegistrationStatus, "incomplete">;
+
 export type ParticipantProfile = {
   uid: string;
   eventId: string;
@@ -9,9 +13,30 @@ export type ParticipantProfile = {
   phone: string;
   birthDate: string;
   gender: "male" | "female";
-  registrationStatus: "incomplete" | "pending" | "approved" | "rejected" | "suspended";
+  registrationStatus: RegistrationStatus;
   initialWishlist: string;
   createdAt: string;
+  role?: AdminRole;
+};
+
+export type AdminParticipant = {
+  uid: string;
+  username: string;
+  fullName: string;
+  phone: string;
+  birthDate: string;
+  gender: "male" | "female";
+  registrationStatus: AdminParticipantStatus;
+  initialWishlist: string;
+  createdAt: string;
+};
+
+export type AdminParticipantSummary = {
+  total: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+  suspended: number;
 };
 
 type AuthResponse = { ok: boolean; sessionToken: string; profile: ParticipantProfile };
@@ -72,6 +97,40 @@ export async function loginParticipant(username: string, password: string): Prom
 export async function getCurrentParticipant(): Promise<ParticipantProfile> {
   const result = await request<{ ok: boolean; profile: ParticipantProfile }>("/auth/me");
   return result.profile;
+}
+
+export async function getAdminParticipants(filters: {
+  page: number;
+  status: "all" | AdminParticipantStatus;
+  gender: "all" | "male" | "female";
+  search: string;
+}): Promise<{
+  ok: boolean;
+  items: AdminParticipant[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: AdminParticipantSummary;
+}> {
+  const params = new URLSearchParams({
+    page: String(filters.page),
+    limit: "20",
+    status: filters.status,
+    gender: filters.gender,
+    search: filters.search
+  });
+  return request("/admin/participants?" + params.toString());
+}
+
+export async function updateParticipantStatus(
+  uid: string,
+  status: AdminParticipantStatus,
+  reason: string
+): Promise<{ ok: boolean; participant: AdminParticipant }> {
+  return request("/admin/participants/status", {
+    method: "POST",
+    body: JSON.stringify({ uid, status, reason })
+  });
 }
 
 export async function logoutParticipant(): Promise<void> {
