@@ -31,7 +31,7 @@ Registration and login are intentionally disabled until the secure username-auth
 
 ## Firebase
 1. Create a Firebase project on Spark.
-2. Register a Web App and copy its public client configuration to `.env.local`.
+2. Register a Web App. The public client configuration for this app is already recorded in `src/lib/firebase.ts`.
 3. Create Firestore in Native mode.
 4. Deploy the current deny-all rules: `firebase deploy --only firestore:rules`.
 5. Build and deploy Hosting: `npm run build` then `firebase deploy --only hosting`.
