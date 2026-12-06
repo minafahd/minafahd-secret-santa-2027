@@ -537,7 +537,7 @@ async function isApprovedParticipant(env, uid) {
 async function getMyChatThreads(env, session) {
   if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const rows = await env.AUTH_DB.prepare(
-    "SELECT a.circle_id AS circleId,a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,c.name AS circleName,c.is_test AS isTest,CASE WHEN a.giver_uid=? THEN r.full_name ELSE 'Secret Santa' END AS partnerName,CASE WHEN a.giver_uid=? THEN 'outgoing' ELSE 'incoming' END AS threadType,(SELECT m.body FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessage,(SELECT m.created_at FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessageAt,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.event_id=? AND (a.giver_uid=? OR a.receiver_uid=?) AND c.published_at IS NOT NULL ORDER BY c.published_at DESC"
+    "SELECT a.circle_id AS circleId,a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,c.name AS circleName,c.is_test AS isTest,CASE WHEN a.giver_uid=? THEN r.full_name ELSE 'Secret Santa' END AS partnerName,CASE WHEN a.giver_uid=? THEN 'outgoing' ELSE 'incoming' END AS threadType,(SELECT m.body FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessage,(SELECT m.created_at FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessageAt,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.event_id=? AND (a.giver_uid=? OR a.receiver_uid=?) AND c.published_at > 0 ORDER BY c.published_at DESC"
   ).bind(session.uid, session.uid, EVENT_ID, session.uid, session.uid).all();
   return reply({ ok: true, threads: (rows.results || []).map(row => ({
     circleId: row.circleId,
@@ -559,7 +559,7 @@ async function getChatMessages(req, env, session) {
   const circleId = url.searchParams.get("circleId") || "";
   const giverUid = url.searchParams.get("giverUid") || "";
   const assignment = await env.AUTH_DB.prepare(
-    "SELECT a.receiver_uid AS receiverUid,r.full_name AS receiverName,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at IS NOT NULL"
+    "SELECT a.receiver_uid AS receiverUid,r.full_name AS receiverName,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at > 0"
   ).bind(circleId, giverUid, EVENT_ID).first();
   if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
     return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
@@ -585,7 +585,7 @@ async function sendChatMessage(req, env, session) {
     return reply({ error: "INVALID_MESSAGE", message: "اكتب رسالة من حرف واحد إلى 2000 حرف." }, 400);
   }
   const assignment = await env.AUTH_DB.prepare(
-    "SELECT a.receiver_uid AS receiverUid FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at IS NOT NULL"
+    "SELECT a.receiver_uid AS receiverUid FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at > 0"
   ).bind(circleId, giverUid, EVENT_ID).first();
   if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
     return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
