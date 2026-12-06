@@ -7,8 +7,10 @@ dist/
 !.env.example
 .dev.vars
 service-account*.json
+*service-account*.json
 firebase-adminsdk*.json
 *-firebase-adminsdk-*.json
+firebase-auth-admin.json
 *.pem
 .DS_Store
 *.log
