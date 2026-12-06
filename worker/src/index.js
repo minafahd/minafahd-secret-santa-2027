@@ -129,6 +129,33 @@ async function changeParticipantStatus(req, env, session) {
 }
 
 
+
+async function listAdminRoleUsers(req, env, session) {
+  if (await roleFor(env, session.uid) !== "super_admin") {
+    return reply({ error: "FORBIDDEN", message: "قائمة إدارة المشرفين متاحة للأدمن الرئيسي فقط." }, 403);
+  }
+  const url = new URL(req.url);
+  const search = (url.searchParams.get("search") || "").trim().slice(0, 80);
+  const status = url.searchParams.get("status") || "all";
+  if (status !== "all" && !ADMIN_STATUSES.has(status)) {
+    return reply({ error: "INVALID_FILTER", message: "فلتر حالة المستخدم غير صالح." }, 400);
+  }
+  const clauses = ["p.event_id=?"];
+  const params = [EVENT_ID];
+  if (status !== "all") { clauses.push("p.registration_status=?"); params.push(status); }
+  if (search) {
+    clauses.push("(instr(lower(p.full_name),lower(?))>0 OR instr(lower(p.username),lower(?))>0)");
+    params.push(search, search);
+  }
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT p.uid,p.username,p.full_name AS fullName,p.gender,p.registration_status AS registrationStatus,ar.role,ar.is_active AS isActive FROM participant_profiles p LEFT JOIN admin_roles ar ON ar.uid=p.uid AND ar.event_id=p.event_id WHERE " + clauses.join(" AND ") + " ORDER BY p.full_name LIMIT 500"
+  ).bind(...params).all();
+  return reply({ ok: true, users: (rows.results || []).map(row => ({
+    ...row,
+    isActive: Number(row.isActive || 0) === 1
+  })) });
+}
+
 const ASSIGNABLE_ADMIN_ROLES = new Set(["event_admin", "registration_admin", "circle_admin"]);
 
 async function listAdminRoles(env, session) {
@@ -319,12 +346,13 @@ async function changeCircleMember(req, env, session) {
   if (person.gender !== circle.gender) {
     return reply({ error: "GENDER_MISMATCH", message: "نوع المشترك لا يطابق نوع الدائرة." }, 409);
   }
-  if (Number(circle.is_test) === 0) {
-    const existing = await env.AUTH_DB.prepare(
-      "SELECT c.name FROM circle_members cm JOIN circles c ON c.id=cm.circle_id AND c.event_id=cm.event_id WHERE cm.event_id=? AND cm.uid=? AND c.is_test=0 AND c.status<>'cancelled' AND c.id<>? LIMIT 1"
-    ).bind(EVENT_ID, uid, circleId).first();
-    if (existing) return reply({ error: "ALREADY_IN_OFFICIAL_CIRCLE", message: "المشترك موجود بالفعل في دائرة رسمية أخرى." }, 409);
-  }
+  const existing = await env.AUTH_DB.prepare(
+    "SELECT c.name FROM circle_members cm JOIN circles c ON c.id=cm.circle_id AND c.event_id=cm.event_id WHERE cm.event_id=? AND cm.uid=? AND c.status<>'cancelled' AND c.id<>? LIMIT 1"
+  ).bind(EVENT_ID, uid, circleId).first();
+  if (existing) return reply({
+    error: "ALREADY_IN_ANOTHER_CIRCLE",
+    message: "هذا المشارك موجود بالفعل في دائرة «" + existing.name + "». احذفه من الدائرة القديمة أولاً قبل إضافته هنا."
+  }, 409);
   try {
     await env.AUTH_DB.prepare(
       "INSERT INTO circle_members (circle_id,event_id,uid,is_test,added_by,added_at) VALUES (?,?,?,?,?,?)"
@@ -416,6 +444,43 @@ async function drawAdminCircle(req, env, session) {
   }
 }
 
+
+
+async function deleteAdminCircle(req, env, session) {
+  if (!await requireCircleAdmin(env, session.uid)) {
+    return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية حذف الدوائر." }, 403);
+  }
+  const body = await req.json();
+  const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
+  if (!circleId || circleId.length > 80) {
+    return reply({ error: "INVALID_INPUT", message: "معرّف الدائرة غير صالح." }, 400);
+  }
+  const circle = await env.AUTH_DB.prepare(
+    "SELECT id,name,status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+  ).bind(circleId, EVENT_ID).first();
+  if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
+  if (circle.publishedAt !== null) {
+    return reply({ error: "CIRCLE_ALREADY_PUBLISHED", message: "لا يمكن حذف دائرة تم نشر قرعتها." }, 409);
+  }
+  if (circle.status === "drawing") {
+    return reply({ error: "CIRCLE_BUSY", message: "الدائرة يجري تجهيزها الآن. حاول بعد انتهاء العملية." }, 409);
+  }
+  const lock = await env.AUTH_DB.prepare(
+    "UPDATE circles SET status='cancelled' WHERE id=? AND event_id=? AND published_at IS NULL AND status<>'drawing'"
+  ).bind(circleId, EVENT_ID).run();
+  if (Number(lock.meta?.changes || 0) !== 1) {
+    return reply({ error: "CIRCLE_BUSY_OR_PUBLISHED", message: "تعذر حذف الدائرة لأنها بدأت النشر أو يجري تعديلها." }, 409);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare("DELETE FROM secret_messages WHERE circle_id=? AND event_id=?").bind(circleId, EVENT_ID),
+    env.AUTH_DB.prepare("DELETE FROM secret_assignments WHERE circle_id=? AND event_id=?").bind(circleId, EVENT_ID),
+    env.AUTH_DB.prepare("DELETE FROM circle_members WHERE circle_id=? AND event_id=?").bind(circleId, EVENT_ID),
+    env.AUTH_DB.prepare("INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'deleted',?,?)").bind(EVENT_ID, circleId, session.uid, JSON.stringify({ name: circle.name, previousStatus: circle.status }), now),
+    env.AUTH_DB.prepare("DELETE FROM circles WHERE id=? AND event_id=? AND status='cancelled' AND published_at IS NULL").bind(circleId, EVENT_ID)
+  ]);
+  return reply({ ok: true, deletedCircle: { id: circleId, name: circle.name } });
+}
 
 async function listAdminCircleAssignments(req, env, session) {
   if (!await requireCircleAdmin(env, session.uid)) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية معاينة القرعة." }, 403);
@@ -607,6 +672,7 @@ async function limit(env,key,ip){const k=await mac(env,key+":"+ip),n=Math.floor(
 async function register(req,env){const b=await req.json(),u=username(b.username),p=phone(b.phone),name=typeof b.fullName==="string"?b.fullName.trim():"",pw=typeof b.password==="string"?b.password:"",wish=typeof b.initialWishlist==="string"?b.initialWishlist.trim():"";if(!u)return reply({error:"INVALID_USERNAME",message:"اسم المستخدم من 3 إلى 24 حرفاً إنجليزياً أو رقماً، ويمكن استخدام . _ -."},400);if(pw.length<10||pw.length>128)return reply({error:"INVALID_PASSWORD",message:"كلمة المرور يجب ألا تقل عن 10 أحرف."},400);if(name.length<2||name.length>100)return reply({error:"INVALID_NAME",message:"اكتب الاسم بالكامل."},400);if(!p)return reply({error:"INVALID_PHONE",message:"أدخل رقم موبايل مصري صحيحاً."},400);if(!adult(b.birthDate))return reply({error:"AGE_RESTRICTION",message:"التسجيل متاح لمن بلغوا 18 سنة فقط."},400);if(!["male","female"].includes(b.gender))return reply({error:"INVALID_GENDER",message:"اختر النوع."},400);if(wish.length<3||wish.length>2000)return reply({error:"INVALID_WISHLIST",message:"اكتب قائمة أمنيات مختصرة."},400);if(b.consentAccepted!==true)return reply({error:"CONSENT_REQUIRED",message:"يجب الموافقة على الشروط وسياسة الخصوصية."},400);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"register",ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const ph=await mac(env,p),dup=await env.AUTH_DB.prepare("SELECT uid FROM identity_map WHERE username_normalized=? OR phone_hash=?").bind(u,ph).first();if(dup)return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);const alias="ss_"+b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[-_]/g,""),email=alias+"@"+env.FIREBASE_PROJECT_ID+".firebaseapp.com";let a;try{a=await firebase(env,"signUp",{email,password:pw});}catch(e){const m=String(e),msg=m.includes("WEAK_PASSWORD")?"كلمة المرور ضعيفة.":m.includes("OPERATION_NOT_ALLOWED")?"مزود المصادقة غير مفعل في Firebase.":"تعذر إنشاء الحساب. حاول مرة أخرى.";return reply({error:"REGISTRATION_FAILED",message:msg},400);}const now=Math.floor(Date.now()/1000);try{await env.AUTH_DB.prepare("INSERT INTO identity_map(uid,username_normalized,phone_hash,auth_email,registration_state,created_at,updated_at) VALUES(?,?,?,?, 'active',?,?)").bind(a.localId,u,ph,email,now,now).run();}catch{await delAuth(env,a.idToken);return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);}const createdAt=new Date().toISOString(),profile={uid:a.localId,eventId:EVENT_ID,username:u,fullName:name,phone:p,birthDate:b.birthDate,gender:b.gender,registrationStatus:"pending",initialWishlist:wish,policyVersion:POLICY,createdAt};if(!await writeProfile(env,a.idToken,profile)){await env.AUTH_DB.prepare("DELETE FROM identity_map WHERE uid=?").bind(a.localId).run();await delAuth(env,a.idToken);return reply({error:"PROFILE_CREATE_FAILED",message:"تعذر حفظ البيانات. لم يكتمل التسجيل."},503);}const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,a.localId,a),profile:indexedProfile});}
 async function login(req,env){const b=await req.json(),u=username(b.username),pw=typeof b.password==="string"?b.password:"";if(!u||!pw)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"login:"+u,ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const row=await env.AUTH_DB.prepare("SELECT uid,auth_email FROM identity_map WHERE username_normalized=? AND registration_state='active'").bind(u).first();if(!row)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);let a;try{a=await firebase(env,"signInWithPassword",{email:row.auth_email,password:pw});}catch{return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);}if(a.localId!==row.uid)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const profile=await readProfile(env,a.idToken,row.uid);if(!profile)return reply({error:"PROFILE_NOT_FOUND",message:"الحساب يحتاج إلى مراجعة الإدارة."},403);const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,row.uid,a),profile:indexedProfile});}
 export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/roles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoles(env,s));}
+      if(path==="/admin/roles/users"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoleUsers(req,env,s));}
       if(path==="/admin/roles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeAdminRole(req,env,s));}
       if(path==="/admin/access"&&req.method==="GET"){
         const s=await getSession(req,env);
@@ -621,6 +687,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       if(path==="/admin/circles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircles(env,s));}
       if(path==="/admin/circles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminCircle(req,env,s));}
       if(path==="/admin/circles/members"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeCircleMember(req,env,s));}
+      if(path==="/admin/circles/delete"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await deleteAdminCircle(req,env,s));}
       if(path==="/admin/circles/draw"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await drawAdminCircle(req,env,s));}
       if(path==="/admin/circles/assignments"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircleAssignments(req,env,s));}
       if(path==="/admin/circles/swap"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await swapAdminCircleAssignments(req,env,s));}
