@@ -324,7 +324,7 @@ async function listAdminRoleUsers(req, env, session) {
   })) });
 }
 
-const ASSIGNABLE_ADMIN_ROLES = new Set(["event_admin", "registration_admin", "circle_admin"]);
+const ASSIGNABLE_ADMIN_ROLES = new Set(["event_admin", "registration_admin", "circle_admin", "chat_moderator"]);
 
 async function listAdminRoles(env, session) {
   if (await roleFor(env, session.uid) !== "super_admin") {
@@ -458,7 +458,7 @@ async function createAdminCircle(req, env, session) {
   const body = await req.json();
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const gender = body.gender;
-  const isTest = body.isTest !== false;
+  const isTest = false;
   if (name.length < 3 || name.length > 60 || !["male", "female"].includes(gender)) {
     return reply({ error: "INVALID_INPUT", message: "أدخل اسم الدائرة واختر النوع." }, 400);
   }
@@ -768,6 +768,13 @@ async function isApprovedParticipant(env, uid) {
   return row?.registration_status === "approved";
 }
 
+const SANTA_CHAT_SENDER_UID = "__santa__";
+
+async function requireChatAdmin(env, uid) {
+  const role = await roleFor(env, uid);
+  return ["super_admin", "event_admin", "chat_moderator"].includes(role) ? role : null;
+}
+
 async function getMyChatThreads(env, session) {
   if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const rows = await env.AUTH_DB.prepare(
@@ -787,23 +794,78 @@ async function getMyChatThreads(env, session) {
   })) });
 }
 
+async function getAdminChatThreads(env, session) {
+  if (!await requireChatAdmin(env, session.uid)) {
+    return reply({ error: "FORBIDDEN", message: "ليست لديك صلاحية مشاهدة المحادثات." }, 403);
+  }
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT a.circle_id AS circleId,a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,c.name AS circleName,g.full_name AS giverName,g.username AS giverUsername,r.full_name AS receiverName,r.username AS receiverUsername,(SELECT m.body FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessage,(SELECT m.created_at FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessageAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles g ON g.uid=a.giver_uid AND g.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.event_id=? AND c.published_at > 0 ORDER BY c.published_at DESC,g.full_name LIMIT 1000"
+  ).bind(EVENT_ID).all();
+  return reply({ ok: true, threads: (rows.results || []).map(row => ({
+    ...row,
+    threadId: row.circleId + "::" + row.giverUid,
+    lastMessage: row.lastMessage || "",
+    lastMessageAt: row.lastMessageAt || null
+  })) });
+}
+
+async function loadChatAssignment(env, circleId, giverUid) {
+  return env.AUTH_DB.prepare(
+    "SELECT a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,g.full_name AS giverName,r.full_name AS receiverName,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles g ON g.uid=a.giver_uid AND g.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at > 0"
+  ).bind(circleId, giverUid, EVENT_ID).first();
+}
+
+async function loadChatRows(env, circleId, giverUid) {
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT id,sender_uid AS senderUid,body,created_at AS createdAt FROM secret_messages WHERE circle_id=? AND event_id=? AND giver_uid=? ORDER BY created_at ASC,id ASC LIMIT 500"
+  ).bind(circleId, EVENT_ID, giverUid).all();
+  return rows.results || [];
+}
+
 async function getChatMessages(req, env, session) {
-  if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
+  const chatAdminRole = await requireChatAdmin(env, session.uid);
+  const approved = await isApprovedParticipant(env, session.uid);
+  if (!approved && !chatAdminRole) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const url = new URL(req.url);
   const circleId = url.searchParams.get("circleId") || "";
   const giverUid = url.searchParams.get("giverUid") || "";
-  const assignment = await env.AUTH_DB.prepare(
-    "SELECT a.receiver_uid AS receiverUid,r.full_name AS receiverName,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at > 0"
-  ).bind(circleId, giverUid, EVENT_ID).first();
-  if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
+  const assignment = await loadChatAssignment(env, circleId, giverUid);
+  const participantInThread = Boolean(assignment && (session.uid === assignment.giverUid || session.uid === assignment.receiverUid));
+  if (!assignment || (!participantInThread && !chatAdminRole)) {
     return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
   }
-  const rows = await env.AUTH_DB.prepare(
-    "SELECT id,sender_uid AS senderUid,body,created_at AS createdAt FROM secret_messages WHERE circle_id=? AND event_id=? AND giver_uid=? ORDER BY created_at ASC,id ASC LIMIT 200"
-  ).bind(circleId, EVENT_ID, giverUid).all();
-  return reply({ ok: true, messages: (rows.results || []).map(row => ({
+  const rows = await loadChatRows(env, circleId, giverUid);
+  return reply({ ok: true, messages: rows.map(row => ({
     id: row.id,
-    senderLabel: row.senderUid === session.uid ? "أنت" : session.uid === assignment.receiverUid ? "Secret Santa" : assignment.receiverName,
+    senderLabel: row.senderUid === SANTA_CHAT_SENDER_UID
+      ? "بابانويل"
+      : chatAdminRole && !participantInThread
+        ? row.senderUid === assignment.giverUid ? assignment.giverName : row.senderUid === assignment.receiverUid ? assignment.receiverName : "مسؤول"
+        : row.senderUid === session.uid ? "أنت" : session.uid === assignment.receiverUid ? "Secret Santa" : assignment.receiverName,
+    body: row.body,
+    createdAt: row.createdAt
+  })) });
+}
+
+async function getAdminChatMessages(req, env, session) {
+  if (!await requireChatAdmin(env, session.uid)) {
+    return reply({ error: "FORBIDDEN", message: "ليست لديك صلاحية مشاهدة المحادثات." }, 403);
+  }
+  const url = new URL(req.url);
+  const circleId = url.searchParams.get("circleId") || "";
+  const giverUid = url.searchParams.get("giverUid") || "";
+  const assignment = await loadChatAssignment(env, circleId, giverUid);
+  if (!assignment) return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير موجودة أو القرعة لم تُنشر." }, 404);
+  const rows = await loadChatRows(env, circleId, giverUid);
+  return reply({ ok: true, messages: rows.map(row => ({
+    id: row.id,
+    senderLabel: row.senderUid === SANTA_CHAT_SENDER_UID
+      ? "بابانويل"
+      : row.senderUid === assignment.giverUid
+        ? assignment.giverName
+        : row.senderUid === assignment.receiverUid
+          ? assignment.receiverName
+          : "مسؤول",
     body: row.body,
     createdAt: row.createdAt
   })) });
@@ -818,10 +880,8 @@ async function sendChatMessage(req, env, session) {
   if (!circleId || !giverUid || message.length < 1 || message.length > 2000) {
     return reply({ error: "INVALID_MESSAGE", message: "اكتب رسالة من حرف واحد إلى 2000 حرف." }, 400);
   }
-  const assignment = await env.AUTH_DB.prepare(
-    "SELECT a.receiver_uid AS receiverUid FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at > 0"
-  ).bind(circleId, giverUid, EVENT_ID).first();
-  if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
+  const assignment = await loadChatAssignment(env, circleId, giverUid);
+  if (!assignment || (session.uid !== assignment.giverUid && session.uid !== assignment.receiverUid)) {
     return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
   }
   const id = crypto.randomUUID();
@@ -830,6 +890,27 @@ async function sendChatMessage(req, env, session) {
     "INSERT INTO secret_messages (id,circle_id,event_id,giver_uid,receiver_uid,sender_uid,body,created_at) VALUES (?,?,?,?,?,?,?,?)"
   ).bind(id, circleId, EVENT_ID, giverUid, assignment.receiverUid, session.uid, message, now).run();
   return reply({ ok: true, message: { id, createdAt: now } }, 201);
+}
+
+async function sendAdminChatMessage(req, env, session) {
+  if (!await requireChatAdmin(env, session.uid)) {
+    return reply({ error: "FORBIDDEN", message: "ليست لديك صلاحية إرسال رسالة باسم بابانويل." }, 403);
+  }
+  const body = await req.json();
+  const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
+  const giverUid = typeof body.giverUid === "string" ? body.giverUid.trim() : "";
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!circleId || !giverUid || message.length < 1 || message.length > 2000) {
+    return reply({ error: "INVALID_MESSAGE", message: "اكتب رسالة من حرف واحد إلى 2000 حرف." }, 400);
+  }
+  const assignment = await loadChatAssignment(env, circleId, giverUid);
+  if (!assignment) return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير موجودة أو القرعة لم تُنشر." }, 404);
+  const id = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.prepare(
+    "INSERT INTO secret_messages (id,circle_id,event_id,giver_uid,receiver_uid,sender_uid,body,created_at) VALUES (?,?,?,?,?,?,?,?)"
+  ).bind(id, circleId, EVENT_ID, giverUid, assignment.receiverUid, SANTA_CHAT_SENDER_UID, message, now).run();
+  return reply({ ok: true, message: { id, createdAt: now }, senderLabel: "بابانويل" }, 201);
 }
 
 function decodeDoc(doc){if(!doc?.fields)return null;const o={};for(const [k,v] of Object.entries(doc.fields))o[k]=v.stringValue??v.booleanValue??v.timestampValue??v.integerValue??null;return o;}
@@ -848,7 +929,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
         if(!s)return done(reply({error:"UNAUTHENTICATED"},401));
         const role=await roleFor(env,s.uid);
         if(role==="participant")return done(reply({error:"FORBIDDEN",message:"ليس لديك صلاحية دخول لوحة الإدارة."},403));
-        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="event_admin"?["participants:read","participants:approve","participants:reject","participants:suspend","circles:manage","draw:manage","chat:read","chat:send"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:moderate"]:["photos:moderate"]}));
+        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="event_admin"?["participants:read","participants:approve","participants:reject","participants:suspend","circles:manage","draw:manage","chat:read","chat:send"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:send","chat:moderate"]:["photos:moderate"]}));
       }
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}
@@ -862,6 +943,9 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       if(path==="/admin/circles/assignments"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircleAssignments(req,env,s));}
       if(path==="/admin/circles/swap"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await swapAdminCircleAssignments(req,env,s));}
       if(path==="/admin/circles/publish"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await publishAdminCircleDraw(req,env,s));}
+      if(path==="/admin/chat/threads"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getAdminChatThreads(env,s));}
+      if(path==="/admin/chat/messages"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getAdminChatMessages(req,env,s));}
+      if(path==="/admin/chat/messages"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await sendAdminChatMessage(req,env,s));}
       if(path==="/chat/threads"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getMyChatThreads(env,s));}
       if(path==="/chat/messages"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getChatMessages(req,env,s));}
       if(path==="/chat/messages"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await sendChatMessage(req,env,s));}
