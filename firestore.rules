@@ -1,7 +1,55 @@
 rules_version = '2';
+
 service cloud.firestore {
- match /databases/{database}/documents {
-   // Phase 1 secure default: no browser access until narrow policies are reviewed and tested.
-   match /{document=**} { allow read, write: if false; }
- }
+  match /databases/{database}/documents {
+
+    // A participant may only create a minimal pending profile for their own
+    // Firebase UID. The Worker maintains the private username/phone registry
+    // in Cloudflare D1; client reads remain limited to the caller's own profile.
+    match /profiles/{uid} {
+      function isOwnProfile() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      allow create: if isOwnProfile()
+        && request.resource.data.keys().hasAll([
+          'uid', 'eventId', 'username', 'fullName', 'phone', 'birthDate',
+          'gender', 'registrationStatus', 'initialWishlist', 'consentAccepted',
+          'policyVersion', 'consentAcceptedAt', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'eventId', 'username', 'fullName', 'phone', 'birthDate',
+          'gender', 'registrationStatus', 'initialWishlist', 'consentAccepted',
+          'policyVersion', 'consentAcceptedAt', 'createdAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.eventId == 'secret-santa-2027'
+        && request.resource.data.registrationStatus == 'pending'
+        && request.resource.data.consentAccepted == true
+        && request.resource.data.policyVersion == '2027-v1'
+        && request.resource.data.username is string
+        && request.resource.data.username.matches('^[a-z0-9][a-z0-9._-]{2,23}$')
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 2
+        && request.resource.data.fullName.size() <= 100
+        && request.resource.data.phone is string
+        && request.resource.data.phone.matches('^\\+201[0125][0-9]{8}$')
+        && request.resource.data.birthDate is string
+        && request.resource.data.gender in ['male', 'female']
+        && request.resource.data.initialWishlist is string
+        && request.resource.data.initialWishlist.size() >= 3
+        && request.resource.data.initialWishlist.size() <= 2000
+        && request.resource.data.consentAcceptedAt is timestamp
+        && request.resource.data.createdAt is timestamp;
+
+      allow get: if isOwnProfile();
+      allow list, update, delete: if false;
+    }
+
+    // All remaining collections, including matches, chats, roles, and audit
+    // records, are server-controlled and denied to browser clients in Phase 1/2.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
 }
