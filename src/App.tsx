@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
   Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
   Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert
@@ -28,7 +28,7 @@ const statusLabels: Record<string, string> = {
   suspended: "الحساب موقوف مؤقتاً"
 };
 
-function Field({ label, ...props }: React.InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
   return <label className="field-label">
     <span>{label}</span>
     <input className="form-input" {...props} />
