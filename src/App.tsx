@@ -6,10 +6,10 @@ import {
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
-  getAdminRoles, changeAdminRole, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
+  getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage,
   type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
-  type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleEntry,
+  type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
   type SecretChatThread, type SecretChatMessage
 } from "./lib/api";
 
@@ -216,11 +216,13 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
 }
 
 function AdminRoles({ currentUid }: { currentUid: string }) {
-  const [admins, setAdmins] = useState<AdminRoleEntry[]>([]);
-  const [username, setUsername] = useState("");
-  const [role, setRole] = useState<"event_admin" | "registration_admin" | "circle_admin">("event_admin");
+  const [users, setUsers] = useState<AdminRoleUser[]>([]);
+  const [roleSelections, setRoleSelections] = useState<Record<string, "event_admin" | "registration_admin" | "circle_admin">>({});
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("all");
   const [loading, setLoading] = useState(true);
-  const [working, setWorking] = useState(false);
+  const [workingUid, setWorkingUid] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -228,70 +230,92 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    getAdminRoles()
-      .then(result => { if (active) setAdmins(result.admins || []); })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المشرفين."); })
+    setError("");
+    getAdminRoleUsers(search, statusFilter)
+      .then(result => { if (active) setUsers(result.users || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المستخدمين."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [refresh]);
+  }, [search, statusFilter, refresh]);
 
-  async function grantRole(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setWorking(true); setError(""); setNotice("");
+  async function assignRole(user: AdminRoleUser) {
+    const nextRole = roleSelections[user.uid] || (user.role && user.role !== "super_admin" ? user.role : "event_admin");
+    if (user.registrationStatus !== "approved") {
+      setError("لا يمكن منح صلاحية إدارية إلا لمستخدم تم قبول اشتراكه.");
+      return;
+    }
+    setWorkingUid(user.uid); setError(""); setNotice("");
     try {
-      const result = await changeAdminRole({ action: "grant", username: username.trim(), role });
-      setUsername("");
-      setNotice(result.admin ? "تم منح " + result.admin.fullName + " صلاحية " + (role === "event_admin" ? "مساعد إدارة الحدث" : role === "registration_admin" ? "إدارة التسجيلات" : "إدارة الدوائر والقرعة") + "." : "تم تحديث الصلاحية.");
+      await changeAdminRole({ action: "grant", username: user.username, role: nextRole });
+      setNotice("تم تحديث صلاحيات " + user.fullName + " بنجاح.");
       setRefresh(value => value + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر منح الصلاحية.");
-    } finally { setWorking(false); }
+    } finally { setWorkingUid(""); }
   }
 
-  async function revoke(admin: AdminRoleEntry) {
-    if (!window.confirm("هل تريد سحب صلاحية الإدارة من " + (admin.fullName || admin.username) + "؟")) return;
-    setWorking(true); setError(""); setNotice("");
+  async function revokeRole(user: AdminRoleUser) {
+    if (!user.role || !user.isActive || user.role === "super_admin" || user.uid === currentUid) return;
+    if (!window.confirm("هل تريد سحب صلاحية الإدارة من " + user.fullName + "؟")) return;
+    setWorkingUid(user.uid); setError(""); setNotice("");
     try {
-      await changeAdminRole({ action: "revoke", uid: admin.uid });
-      setNotice("تم سحب الصلاحية بنجاح.");
+      await changeAdminRole({ action: "revoke", uid: user.uid });
+      setNotice("تم سحب صلاحية " + user.fullName + ".");
       setRefresh(value => value + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر سحب الصلاحية.");
-    } finally { setWorking(false); }
+    } finally { setWorkingUid(""); }
   }
 
-  const roleName = (value: string) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value;
+  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value || "مشارك بدون صلاحية إدارية";
 
   return <div className="admin-page">
-    <div className="admin-table-header"><div><h2>إدارة المشرفين</h2><p className="mt-1 text-sm text-slate-500">الأدمن الرئيسي وحده يستطيع منح الصلاحيات أو سحبها.</p></div></div>
-    <form className="admin-filters" onSubmit={grantRole}>
-      <label className="admin-search"><span>اسم المستخدم للمشارك المقبول</span><input value={username} onChange={event => setUsername(event.target.value)} required minLength={3} maxLength={24} dir="ltr" placeholder="username"/></label>
-      <label><span>الصلاحية</span><select value={role} onChange={event => setRole(event.target.value as typeof role)}>
-        <option value="event_admin">مساعد إدارة الحدث — التسجيلات والدوائر والشات</option>
-        <option value="registration_admin">إدارة التسجيلات فقط</option>
-        <option value="circle_admin">إدارة الدوائر والقرعة</option>
+    <div className="admin-table-header"><div><h2>اختيار المشرفين من المستخدمين</h2><p className="mt-1 text-sm text-slate-500">كل الحسابات المسجلة تظهر هنا. اختر مسؤولية المستخدم من نفس الصف؛ منح الصلاحيات متاح للحسابات المقبولة فقط.</p></div><span>{users.length} مستخدم</span></div>
+    <form className="admin-filters" onSubmit={event => { event.preventDefault(); setSearch(searchInput.trim()); }}>
+      <label className="admin-search"><span>بحث بالاسم أو اسم المستخدم</span><input value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="اكتب اسم المستخدم أو الاسم بالكامل"/></label>
+      <label><span>حالة الاشتراك</span><select value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}>
+        <option value="all">كل المستخدمين</option>
+        <option value="pending">في انتظار الموافقة</option>
+        <option value="approved">مقبول</option>
+        <option value="rejected">مرفوض</option>
+        <option value="suspended">موقوف</option>
       </select></label>
-      <button className="primary-button" type="submit" disabled={working || username.trim().length < 3}>{working ? "جاري الحفظ..." : "إضافة كمشرف"}</button>
+      <button className="primary-button admin-search-button" type="submit">بحث</button>
+      <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); setStatusFilter("all"); }}>عرض الكل</button>
     </form>
     {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
     {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
     <div className="admin-table-wrap">
-      <table className="admin-table">
-        <thead><tr><th>المشرف</th><th>الصلاحية</th><th>الحالة</th><th>تاريخ المنح</th><th>الإجراء</th></tr></thead>
+      <table className="admin-table admin-user-roles-table">
+        <thead><tr><th>المستخدم</th><th>النوع</th><th>حالة الاشتراك</th><th>الصلاحية الحالية</th><th>اختيار المسؤولية</th><th>الإجراء</th></tr></thead>
         <tbody>
-          {loading ? <tr><td colSpan={5} className="admin-empty">جاري تحميل المشرفين...</td></tr> :
-            admins.length === 0 ? <tr><td colSpan={5} className="admin-empty">لا يوجد مشرفون مسجلون.</td></tr> :
-            admins.map(admin => <tr key={admin.uid}>
-              <td><b>{admin.fullName || "مستخدم"}</b><small dir="ltr">@{admin.username || admin.uid}</small></td>
-              <td>{roleName(admin.role)}</td>
-              <td><span className={"admin-status " + (admin.isActive ? "admin-status-approved" : "admin-status-suspended")}>{admin.isActive ? "نشط" : "موقوف"}</span></td>
-              <td>{admin.grantedAt ? new Date(admin.grantedAt * 1000).toLocaleDateString("ar-EG") : "—"}</td>
-              <td>{admin.role !== "super_admin" && admin.isActive && admin.uid !== currentUid ? <button className="admin-action admin-action-rejected" type="button" disabled={working} onClick={() => void revoke(admin)}>سحب الصلاحية</button> : <small>{admin.role === "super_admin" ? "صلاحية محمية" : "حسابك الحالي"}</small>}</td>
+          {loading ? <tr><td colSpan={6} className="admin-empty">جاري تحميل المستخدمين...</td></tr> :
+            users.length === 0 ? <tr><td colSpan={6} className="admin-empty">لا يوجد مستخدمون مطابقون للبحث.</td></tr> :
+            users.map(user => <tr key={user.uid}>
+              <td><b>{user.fullName}</b><small dir="ltr">@{user.username}</small></td>
+              <td>{user.gender === "male" ? "ولد" : "بنت"}</td>
+              <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
+              <td>{roleName(user.isActive ? user.role : null)}</td>
+              <td>
+                <select className="role-row-select" value={roleSelections[user.uid] || (user.role && user.role !== "super_admin" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" }))}>
+                  <option value="event_admin">مساعد إدارة الحدث</option>
+                  <option value="registration_admin">إدارة التسجيلات</option>
+                  <option value="circle_admin">إدارة الدوائر والقرعة</option>
+                </select>
+              </td>
+              <td>
+                <div className="admin-actions">
+                  {user.role !== "super_admin" && user.uid !== currentUid && <button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid || user.registrationStatus !== "approved"} onClick={() => void assignRole(user)}>{workingUid === user.uid ? "حفظ..." : user.isActive ? "حفظ المسؤولية" : "تعيينه كمشرف"}</button>}
+                  {user.role && user.role !== "super_admin" && user.isActive && user.uid !== currentUid && <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === user.uid} onClick={() => void revokeRole(user)}>سحب</button>}
+                  {user.registrationStatus !== "approved" && <small>بعد الموافقة يمكن تعيينه</small>}
+                  {user.role === "super_admin" && <small>صلاحية محمية</small>}
+                </div>
+              </td>
             </tr>)}
         </tbody>
       </table>
     </div>
-    <p className="circle-helper">يجب أن يكون المستخدم مسجلاً ومقبولاً على الموقع أولاً. لا يمكن ترقية أي حساب إلى أدمن رئيسي من هذه الشاشة.</p>
+    <p className="circle-helper">مساعد إدارة الحدث يستطيع إدارة التسجيلات والدوائر والقرعة. لا يمكن ترقية أي مستخدم إلى أدمن رئيسي أو سحب صلاحيتك الحالية من هذه الشاشة.</p>
   </div>;
 }
 
@@ -398,6 +422,25 @@ function AdminCircles() {
     }
   }
 
+  async function removeCircle() {
+    if (!selectedCircle) return;
+    if (selectedCircle.publishedAt !== null) {
+      setError("لا يمكن حذف دائرة تم نشر قرعتها.");
+      return;
+    }
+    if (!window.confirm("سيتم حذف دائرة «" + selectedCircle.name + "» وجميع أعضائها وتوزيعها ورسائلها. سيتمكن الأعضاء من الانضمام إلى دوائر أخرى. هل تريد المتابعة؟")) return;
+    setWorking(true); setError(""); setNotice("");
+    try {
+      const result = await deleteAdminCircle(selectedCircle.id);
+      setSelectedCircleId("");
+      setSelectedUids([]);
+      setNotice("تم حذف دائرة «" + result.deletedCircle.name + "» بنجاح.");
+      setRefresh(value => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر حذف الدائرة.");
+    } finally { setWorking(false); }
+  }
+
   async function runDraw() {
     if (!selectedCircle) return;
     if (!window.confirm(`سيتم إجراء قرعة سرية لدائرة «${selectedCircle.name}» تضم ${selectedCircle.memberCount} مشتركاً. لا يمكن إعادة القرعة لهذه الدائرة. هل تريد المتابعة؟`)) return;
@@ -443,13 +486,13 @@ function AdminCircles() {
     } finally { setWorking(false); }
   }
 
-  const assignedOfficialElsewhere = new Set(
-    circles.filter(circle => !circle.isTest && circle.id !== selectedCircle?.id)
+  const assignedToAnotherCircle = new Set(
+    circles.filter(circle => circle.status !== "cancelled" && circle.id !== selectedCircle?.id)
       .flatMap(circle => circle.members.map(member => member.uid))
   );
   const eligiblePeople = selectedCircle
     ? people.filter(person => person.gender === selectedCircle.gender &&
-      (selectedUids.includes(person.uid) || selectedCircle.isTest || !assignedOfficialElsewhere.has(person.uid)))
+      (selectedUids.includes(person.uid) || !assignedToAnotherCircle.has(person.uid)))
     : [];
 
   return <div className="circles-admin">
@@ -504,6 +547,12 @@ function AdminCircles() {
               {working ? "جاري التنفيذ..." : "تجهيز معاينة القرعة"}
             </button>
           </div>
+          <div className="circle-delete-row">
+            <button className="admin-action admin-action-rejected" type="button" disabled={working || selectedCircle.publishedAt !== null || selectedCircle.status === "drawing"} onClick={() => void removeCircle()}>
+              حذف الدائرة القديمة
+            </button>
+            {selectedCircle.publishedAt !== null && <small>لا يمكن حذف دائرة منشورة أو بدأ نشرها.</small>}
+          </div>
           {selectedCircle.memberCount < 2 && selectedCircle.status === "open" && <p className="circle-helper">أضف مشتركين مقبولين اثنين على الأقل قبل إجراء القرعة.</p>}
           {selectedCircle.status === "drawn" && <div className="draw-preview">
             <div className="draw-preview-heading">
@@ -512,8 +561,9 @@ function AdminCircles() {
             </div>
             {previewError && <div className="notice-error"><CircleAlert size={18}/>{previewError}</div>}
             {previewLoading ? <p className="circle-helper">جاري تحميل التوزيع...</p> : assignments.length === 0 ? <p className="admin-empty">لا يوجد توزيع محفوظ لهذه الدائرة.</p> :
+              <p className="swap-instructions">طريقة التبديل: ضع علامة في خانة «اختيار للتبديل» أمام صفّين مختلفين، ثم اضغط زر «بدّل المستلمين» أسفل الجدول. الشخصان سيحتفظان بأسمائهما، لكن كل واحد سيأخذ مستلم الشخص الآخر.</p>
               <div className="admin-table-wrap draw-preview-table"><table className="admin-table">
-                <thead><tr><th>اختيار</th><th>الشخص الذي سيهدي</th><th>سيهدي إلى</th></tr></thead>
+                <thead><tr><th>اختيار للتبديل</th><th>الشخص الذي سيهدي</th><th>الشخص الذي سيستلم الهدية</th></tr></thead>
                 <tbody>{assignments.map(assignment => <tr key={assignment.giverUid}>
                   <td><input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
                   <td><b>{assignment.giverName}</b><small dir="ltr">@{assignment.giverUsername}</small></td>
@@ -522,7 +572,7 @@ function AdminCircles() {
               </table></div>}
             {selectedCircle.publishedAt ? <p className="circle-helper">تم نشر النتيجة. ظهرت لكل مشارك نتيجته الخاصة وأصبحت المحادثات متاحة.</p> :
               <div className="circle-actions">
-                <button className="secondary-button" type="button" disabled={working || selectedGivers.length !== 2} onClick={() => void swapSelectedAssignments()}>تبديل المستلمين ({selectedGivers.length}/2)</button>
+                <button className="secondary-button swap-draw-button" type="button" disabled={working || selectedGivers.length !== 2} onClick={() => void swapSelectedAssignments()}>بدّل المستلمين للشخصين المختارين ({selectedGivers.length}/2)</button>
                 <button className="primary-button" type="button" disabled={working || assignments.length !== selectedCircle.memberCount || assignments.length < 2} onClick={() => void publishDraw()}>{working ? "جاري النشر..." : "نشر القرعة وفتح الشات"}</button>
               </div>}
           </div>}
