@@ -4,11 +4,11 @@ import {
   Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert
 } from "lucide-react";
 import {
-  getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant,
-  type ParticipantProfile
+  getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus,
+  type ParticipantProfile, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary
 } from "./lib/api";
 
-type Screen = "home" | "login" | "register";
+type Screen = "home" | "login" | "register" | "admin";
 type Gender = "male" | "female";
 
 const features = [
@@ -35,6 +35,163 @@ function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { la
   </label>;
 }
 
+
+const adminStatusLabels: Record<string, string> = {
+  pending: "في انتظار المراجعة",
+  approved: "مقبول",
+  rejected: "مرفوض",
+  suspended: "موقوف"
+};
+
+function AdminDashboard({ onBack }: { onBack: () => void }) {
+  const [items, setItems] = useState<AdminParticipant[]>([]);
+  const [summary, setSummary] = useState<AdminParticipantSummary>({
+    total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
+  });
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("pending");
+  const [genderFilter, setGenderFilter] = useState<"all" | Gender>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [loadingList, setLoadingList] = useState(true);
+  const [workingUid, setWorkingUid] = useState("");
+  const [adminError, setAdminError] = useState("");
+  const pageSize = 20;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+
+  useEffect(() => {
+    let active = true;
+    setLoadingList(true);
+    setAdminError("");
+    getAdminParticipants({ page, status: statusFilter, gender: genderFilter, search })
+      .then(result => {
+        if (!active) return;
+        setItems(result.items || []);
+        setSummary(result.summary || { total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0 });
+        setTotal(result.total || 0);
+      })
+      .catch(error => {
+        if (active) setAdminError(error instanceof Error ? error.message : "تعذر تحميل التسجيلات.");
+      })
+      .finally(() => { if (active) setLoadingList(false); });
+    return () => { active = false; };
+  }, [page, statusFilter, genderFilter, search, refresh]);
+
+  async function changeStatus(participant: AdminParticipant, nextStatus: AdminParticipantStatus) {
+    const label = adminStatusLabels[nextStatus];
+    if (!window.confirm(`هل أنت متأكد من تغيير حالة ${participant.fullName} إلى «${label}»؟`)) return;
+    const reason = window.prompt("سبب القرار (اختياري):", label);
+    if (reason === null) return;
+    setWorkingUid(participant.uid);
+    setAdminError("");
+    try {
+      await updateParticipantStatus(participant.uid, nextStatus, reason);
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : "تعذر تحديث حالة التسجيل.");
+    } finally {
+      setWorkingUid("");
+    }
+  }
+
+  const statCards: Array<{ key: keyof AdminParticipantSummary; label: string }> = [
+    { key: "total", label: "إجمالي المسجلين" },
+    { key: "pending", label: "في انتظار الموافقة" },
+    { key: "approved", label: "تمت الموافقة" },
+    { key: "rejected", label: "مرفوض" },
+    { key: "suspended", label: "موقوف" }
+  ];
+
+  return <section className="mx-auto max-w-6xl px-5 py-10" dir="rtl">
+    <div className="admin-page">
+      <div className="admin-heading">
+        <div>
+          <p className="text-sm font-bold text-forest">إدارة الحدث</p>
+          <h1 className="mt-1 text-3xl font-black text-navy">لوحة إدارة التسجيلات</h1>
+          <p className="mt-2 text-sm text-slate-500">راجع بيانات المتقدمين واتخذ قرار القبول أو الرفض.</p>
+        </div>
+        <button className="secondary-button" type="button" onClick={onBack}>العودة لحسابي</button>
+      </div>
+
+      <div className="admin-stats">
+        {statCards.map(card => <div className="admin-stat" key={card.key}>
+          <span>{card.label}</span>
+          <strong>{summary[card.key]}</strong>
+        </div>)}
+      </div>
+
+      <form className="admin-filters" onSubmit={event => { event.preventDefault(); setPage(1); setSearch(searchInput.trim()); }}>
+        <label className="admin-search">
+          <span>بحث</span>
+          <input value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="الاسم أو اسم المستخدم أو رقم الموبايل" />
+        </label>
+        <label>
+          <span>حالة التسجيل</span>
+          <select value={statusFilter} onChange={event => { setPage(1); setStatusFilter(event.target.value as "all" | AdminParticipantStatus); }}>
+            <option value="pending">في انتظار الموافقة</option>
+            <option value="approved">مقبول</option>
+            <option value="rejected">مرفوض</option>
+            <option value="suspended">موقوف</option>
+            <option value="all">كل الحالات</option>
+          </select>
+        </label>
+        <label>
+          <span>النوع</span>
+          <select value={genderFilter} onChange={event => { setPage(1); setGenderFilter(event.target.value as "all" | Gender); }}>
+            <option value="all">الكل</option>
+            <option value="male">أولاد</option>
+            <option value="female">بنات</option>
+          </select>
+        </label>
+        <button className="primary-button admin-search-button" type="submit">بحث</button>
+        <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); setStatusFilter("pending"); setGenderFilter("all"); setPage(1); setRefresh(value => value + 1); }}>إعادة ضبط</button>
+      </form>
+
+      {adminError && <div className="notice-error"><CircleAlert size={18}/>{adminError}</div>}
+
+      <div className="admin-table-header">
+        <h2>طلبات الاشتراك</h2>
+        <span>{total} نتيجة</span>
+      </div>
+      <div className="admin-table-wrap">
+        <table className="admin-table">
+          <thead><tr>
+            <th>المشترك</th><th>بيانات التواصل</th><th>النوع / الميلاد</th><th>الأمنيات</th><th>الحالة</th><th>الإجراءات</th>
+          </tr></thead>
+          <tbody>
+            {loadingList ? <tr><td colSpan={6} className="admin-empty">جاري تحميل التسجيلات...</td></tr> :
+              items.length === 0 ? <tr><td colSpan={6} className="admin-empty">لا توجد تسجيلات مطابقة للفلاتر الحالية.</td></tr> :
+              items.map(participant => <tr key={participant.uid}>
+                <td><b>{participant.fullName}</b><small dir="ltr">@{participant.username}</small><small>{participant.createdAt ? new Date(participant.createdAt).toLocaleDateString("ar-EG") : "—"}</small></td>
+                <td><span dir="ltr">{participant.phone}</span></td>
+                <td>{participant.gender === "male" ? "ولد" : "بنت"}<small dir="ltr">{participant.birthDate}</small></td>
+                <td><div className="admin-wishlist" title={participant.initialWishlist}>{participant.initialWishlist}</div></td>
+                <td><span className={"admin-status admin-status-" + participant.registrationStatus}>{adminStatusLabels[participant.registrationStatus] || participant.registrationStatus}</span></td>
+                <td><div className="admin-actions">
+                  {(["approved", "rejected", "suspended"] as AdminParticipantStatus[])
+                    .filter(status => status !== participant.registrationStatus)
+                    .map(status => <button key={status} className={"admin-action admin-action-" + status} type="button" disabled={workingUid === participant.uid} onClick={() => void changeStatus(participant, status)}>
+                      {status === "approved" ? "موافقة" : status === "rejected" ? "رفض" : "إيقاف"}
+                    </button>)}
+                  {workingUid === participant.uid && <small>جاري الحفظ...</small>}
+                </div></td>
+              </tr>)}
+          </tbody>
+        </table>
+      </div>
+      <div className="admin-pagination">
+        <span>صفحة {page} من {pageCount}</span>
+        <div>
+          <button className="secondary-button" type="button" disabled={page <= 1 || loadingList} onClick={() => setPage(value => Math.max(1, value - 1))}>السابق</button>
+          <button className="secondary-button" type="button" disabled={page >= pageCount || loadingList} onClick={() => setPage(value => Math.min(pageCount, value + 1))}>التالي</button>
+        </div>
+      </div>
+    </div>
+  </section>;
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const [profile, setProfile] = useState<ParticipantProfile | null>(null);
@@ -51,7 +208,7 @@ function App() {
 
   useEffect(() => {
     getCurrentParticipant()
-      .then(setProfile)
+      .then(current => { setProfile(current); if (current.role === "super_admin" || current.role === "registration_admin") setScreen("admin"); })
       .catch(() => sessionStorage.removeItem("secretSanta2027Session"))
       .finally(() => setChecking(false));
   }, []);
@@ -69,7 +226,7 @@ function App() {
     try {
       const current = await loginParticipant(login.username, login.password);
       setProfile(current);
-      setScreen("home");
+      setScreen(current.role === "super_admin" || current.role === "registration_admin" ? "admin" : "home");
       setNotice("تم تسجيل الدخول بنجاح.");
       setLogin({ username: "", password: "" });
     } catch (e) {
@@ -140,6 +297,7 @@ function App() {
       <div className="flex items-center gap-2">
         {profile ? <>
           <span className="hidden text-sm font-semibold text-slate-600 sm:inline">أهلاً، {profile.fullName}</span>
+          {(profile.role === "super_admin" || profile.role === "registration_admin") && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
           <button className="secondary-button" onClick={handleLogout} disabled={loading} type="button"><LogOut size={16} /> خروج</button>
         </> : <>
           <button className="secondary-button" onClick={() => openScreen("login")} type="button"><LogIn size={16} /> دخول</button>
@@ -151,7 +309,7 @@ function App() {
     {notice && <div className="mx-auto max-w-6xl px-5"><div className="notice-success"><CheckCircle2 size={18} />{notice}<button onClick={() => setNotice("")} type="button" aria-label="إغلاق">×</button></div></div>}
     {error && <div className="mx-auto max-w-6xl px-5"><div className="notice-error"><CircleAlert size={18} />{error}<button onClick={() => setError("")} type="button" aria-label="إغلاق">×</button></div></div>}
 
-    {profile ? <section className="mx-auto max-w-5xl px-5 py-12">
+    {profile ? screen === "admin" && (profile.role === "super_admin" || profile.role === "registration_admin") ? <AdminDashboard onBack={() => setScreen("home")} /> : <section className="mx-auto max-w-5xl px-5 py-12">
       <div className="dashboard-panel">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
