@@ -442,7 +442,7 @@ async function swapAdminCircleAssignments(req, env, session) {
     "SELECT status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
   ).bind(circleId, EVENT_ID).first();
   if (!circle || circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "لا توجد قرعة جاهزة لهذه الدائرة." }, 409);
-  if (circle.publishedAt) return reply({ error: "DRAW_PUBLISHED", message: "لا يمكن تعديل القرعة بعد نشرها." }, 409);
+  if (circle.publishedAt !== null) return reply({ error: "DRAW_PUBLISHED", message: "لا يمكن تعديل القرعة بعد بدء النشر." }, 409);
   const [a, b] = await Promise.all([
     env.AUTH_DB.prepare("SELECT receiver_uid AS receiverUid FROM secret_assignments WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(circleId, EVENT_ID, giverA).first(),
     env.AUTH_DB.prepare("SELECT receiver_uid AS receiverUid FROM secret_assignments WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(circleId, EVENT_ID, giverB).first()
@@ -472,22 +472,32 @@ async function publishAdminCircleDraw(req, env, session) {
   ).bind(circleId, EVENT_ID).first();
   if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
   if (circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "نفّذ القرعة واعرض توزيعها أولاً." }, 409);
-  if (circle.publishedAt) return reply({ error: "ALREADY_PUBLISHED", message: "تم نشر القرعة بالفعل." }, 409);
-  const integrity = await env.AUTH_DB.prepare(
-    "SELECT COUNT(*) AS total,COUNT(DISTINCT receiver_uid) AS receivers,SUM(CASE WHEN giver_uid=receiver_uid THEN 1 ELSE 0 END) AS selfMatches FROM secret_assignments WHERE circle_id=? AND event_id=?"
-  ).bind(circleId, EVENT_ID).first();
-  if (Number(integrity?.total || 0) < 2 || Number(integrity?.total || 0) !== Number(integrity?.receivers || 0) || Number(integrity?.selfMatches || 0) !== 0) {
-    return reply({ error: "INVALID_DRAW", message: "توزيع القرعة غير مكتمل أو يحتوي على تعارض. لم يتم نشره." }, 409);
+  if (circle.publishedAt !== null) return reply({ error: "ALREADY_PUBLISHED", message: "تم بدء أو إتمام نشر القرعة بالفعل." }, 409);
+  const lock = await env.AUTH_DB.prepare(
+    "UPDATE circles SET published_at=0 WHERE id=? AND event_id=? AND status='drawn' AND published_at IS NULL"
+  ).bind(circleId, EVENT_ID).run();
+  if (Number(lock.meta?.changes || 0) !== 1) return reply({ error: "ALREADY_PUBLISHED", message: "تم بدء نشر القرعة بالفعل." }, 409);
+  try {
+    const integrity = await env.AUTH_DB.prepare(
+      "SELECT COUNT(*) AS total,COUNT(DISTINCT receiver_uid) AS receivers,SUM(CASE WHEN giver_uid=receiver_uid THEN 1 ELSE 0 END) AS selfMatches,(SELECT COUNT(*) FROM circle_members cm WHERE cm.circle_id=? AND cm.event_id=?) AS memberCount FROM secret_assignments WHERE circle_id=? AND event_id=?"
+    ).bind(circleId, EVENT_ID, circleId, EVENT_ID).first();
+    if (Number(integrity?.total || 0) < 2 || Number(integrity?.total || 0) !== Number(integrity?.receivers || 0) || Number(integrity?.total || 0) !== Number(integrity?.memberCount || 0) || Number(integrity?.selfMatches || 0) !== 0) {
+      await env.AUTH_DB.prepare("UPDATE circles SET published_at=NULL WHERE id=? AND event_id=? AND published_at=0").bind(circleId, EVENT_ID).run();
+      return reply({ error: "INVALID_DRAW", message: "توزيع القرعة غير مكتمل أو يحتوي على تعارض. لم يتم نشره." }, 409);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const updated = await env.AUTH_DB.prepare(
+      "UPDATE circles SET published_at=? WHERE id=? AND event_id=? AND status='drawn' AND published_at=0"
+    ).bind(now, circleId, EVENT_ID).run();
+    if (Number(updated.meta?.changes || 0) !== 1) throw new Error("PUBLISH_LOCK_LOST");
+    await env.AUTH_DB.prepare(
+      "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'published',?,?)"
+    ).bind(EVENT_ID, circleId, session.uid, JSON.stringify({ publishedAt: now, participantCount: Number(integrity.total) }), now).run();
+    return reply({ ok: true, publishedAt: now, participantCount: Number(integrity.total) });
+  } catch (error) {
+    await env.AUTH_DB.prepare("UPDATE circles SET published_at=NULL WHERE id=? AND event_id=? AND published_at=0").bind(circleId, EVENT_ID).run().catch(() => {});
+    throw error;
   }
-  const now = Math.floor(Date.now() / 1000);
-  const updated = await env.AUTH_DB.prepare(
-    "UPDATE circles SET published_at=? WHERE id=? AND event_id=? AND status='drawn' AND published_at IS NULL"
-  ).bind(now, circleId, EVENT_ID).run();
-  if (Number(updated.meta?.changes || 0) !== 1) return reply({ error: "ALREADY_PUBLISHED", message: "تم نشر القرعة بالفعل." }, 409);
-  await env.AUTH_DB.prepare(
-    "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'published',?,?)"
-  ).bind(EVENT_ID, circleId, session.uid, JSON.stringify({ publishedAt: now, participantCount: Number(integrity.total) }), now).run();
-  return reply({ ok: true, publishedAt: now, participantCount: Number(integrity.total) });
 }
 
 async function getMySecretAssignments(env, session) {
@@ -498,7 +508,7 @@ async function getMySecretAssignments(env, session) {
     return reply({ error: "NOT_APPROVED", message: "نتيجة القرعة متاحة للمشتركين المقبولين فقط." }, 403);
   }
   const rows = await env.AUTH_DB.prepare(
-    "SELECT c.id AS circleId,c.name AS circleName,c.is_test AS isTest,c.drawn_at AS drawnAt,p.full_name AS recipientName,p.initial_wishlist AS recipientWishlist FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles p ON p.uid=a.receiver_uid AND p.event_id=a.event_id WHERE a.event_id=? AND a.giver_uid=? AND c.status='drawn' AND c.published_at IS NOT NULL ORDER BY c.drawn_at DESC"
+    "SELECT c.id AS circleId,c.name AS circleName,c.is_test AS isTest,c.drawn_at AS drawnAt,p.full_name AS recipientName,p.initial_wishlist AS recipientWishlist FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles p ON p.uid=a.receiver_uid AND p.event_id=a.event_id WHERE a.event_id=? AND a.giver_uid=? AND c.status='drawn' AND c.published_at > 0 ORDER BY c.drawn_at DESC"
   ).bind(EVENT_ID, session.uid).all();
   return reply({
     ok: true,
@@ -516,7 +526,16 @@ async function getMySecretAssignments(env, session) {
 }
 
 
+
+async function isApprovedParticipant(env, uid) {
+  const row = await env.AUTH_DB.prepare(
+    "SELECT registration_status FROM participant_profiles WHERE uid=? AND event_id=?"
+  ).bind(uid, EVENT_ID).first();
+  return row?.registration_status === "approved";
+}
+
 async function getMyChatThreads(env, session) {
+  if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const rows = await env.AUTH_DB.prepare(
     "SELECT a.circle_id AS circleId,a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,c.name AS circleName,c.is_test AS isTest,CASE WHEN a.giver_uid=? THEN r.full_name ELSE 'Secret Santa' END AS partnerName,CASE WHEN a.giver_uid=? THEN 'outgoing' ELSE 'incoming' END AS threadType,(SELECT m.body FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessage,(SELECT m.created_at FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessageAt,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.event_id=? AND (a.giver_uid=? OR a.receiver_uid=?) AND c.published_at IS NOT NULL ORDER BY c.published_at DESC"
   ).bind(session.uid, session.uid, EVENT_ID, session.uid, session.uid).all();
@@ -535,6 +554,7 @@ async function getMyChatThreads(env, session) {
 }
 
 async function getChatMessages(req, env, session) {
+  if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const url = new URL(req.url);
   const circleId = url.searchParams.get("circleId") || "";
   const giverUid = url.searchParams.get("giverUid") || "";
@@ -556,6 +576,7 @@ async function getChatMessages(req, env, session) {
 }
 
 async function sendChatMessage(req, env, session) {
+  if (!await isApprovedParticipant(env, session.uid)) return reply({ error: "NOT_APPROVED", message: "الشات متاح للمشتركين المقبولين فقط." }, 403);
   const body = await req.json();
   const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
   const giverUid = typeof body.giverUid === "string" ? body.giverUid.trim() : "";
