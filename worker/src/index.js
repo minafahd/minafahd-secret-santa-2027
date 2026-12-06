@@ -372,8 +372,13 @@ async function resetParticipantPassword(req, env, session) {
   ).bind(uid, EVENT_ID).first();
   if (!target) return reply({ error: "PARTICIPANT_NOT_FOUND", message: "لم يتم العثور على حساب نشط لهذا المشارك." }, 404);
   const targetRole = await roleFor(env, uid);
-  if (targetRole === "super_admin") {
-    return reply({ error: "PROTECTED_ACCOUNT", message: "لا يمكن إعادة تعيين كلمة مرور الأدمن الرئيسي من لوحة المشاركين." }, 409);
+  if (targetRole === "super_admin" || (targetRole !== "participant" && actorRole !== "super_admin")) {
+    return reply({
+      error: "PROTECTED_ACCOUNT",
+      message: targetRole === "super_admin"
+        ? "لا يمكن إعادة تعيين كلمة مرور الأدمن الرئيسي من لوحة المشاركين."
+        : "إعادة تعيين كلمات مرور المشرفين متاحة للأدمن الرئيسي فقط."
+    }, 409);
   }
 
   const temporaryPassword = generateTemporaryPassword();
