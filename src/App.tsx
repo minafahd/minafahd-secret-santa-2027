@@ -360,6 +360,7 @@ function AdminCircles() {
 
   useEffect(() => {
     setSelectedUids(selectedCircle?.members.map(member => member.uid) || []);
+    setSelectedGivers([]);
   }, [selectedCircleId, circles]);
 
   useEffect(() => {
