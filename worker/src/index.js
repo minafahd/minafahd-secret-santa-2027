@@ -41,7 +41,7 @@ async function indexParticipant(env, profile) {
 
 async function listAdminParticipants(req, env, session) {
   const role = await roleFor(env, session.uid);
-  if (!["super_admin", "registration_admin"].includes(role)) {
+  if (!["super_admin", "registration_admin", "event_admin"].includes(role)) {
     return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية مراجعة التسجيلات." }, 403);
   }
   const url = new URL(req.url);
@@ -93,7 +93,7 @@ async function listAdminParticipants(req, env, session) {
 
 async function changeParticipantStatus(req, env, session) {
   const role = await roleFor(env, session.uid);
-  if (!["super_admin", "registration_admin"].includes(role)) {
+  if (!["super_admin", "registration_admin", "event_admin"].includes(role)) {
     return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية تعديل حالة التسجيل." }, 403);
   }
   const body = await req.json();
@@ -128,16 +128,92 @@ async function changeParticipantStatus(req, env, session) {
   return reply({ ok: true, participant: updated });
 }
 
+
+const ASSIGNABLE_ADMIN_ROLES = new Set(["event_admin", "registration_admin", "circle_admin"]);
+
+async function listAdminRoles(env, session) {
+  if (await roleFor(env, session.uid) !== "super_admin") {
+    return reply({ error: "FORBIDDEN", message: "إدارة صلاحيات المشرفين متاحة للأدمن الرئيسي فقط." }, 403);
+  }
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT ar.uid,p.username,p.full_name AS fullName,ar.role,ar.is_active AS isActive,ar.granted_at AS grantedAt FROM admin_roles ar LEFT JOIN participant_profiles p ON p.uid=ar.uid AND p.event_id=ar.event_id WHERE ar.event_id=? ORDER BY CASE ar.role WHEN 'super_admin' THEN 0 ELSE 1 END, p.full_name"
+  ).bind(EVENT_ID).all();
+  return reply({ ok: true, admins: (rows.results || []).map(row => ({ ...row, isActive: Number(row.isActive) === 1 })) });
+}
+
+async function changeAdminRole(req, env, session) {
+  if (await roleFor(env, session.uid) !== "super_admin") {
+    return reply({ error: "FORBIDDEN", message: "إدارة صلاحيات المشرفين متاحة للأدمن الرئيسي فقط." }, 403);
+  }
+  const body = await req.json();
+  const action = body.action;
+  const now = Math.floor(Date.now() / 1000);
+  if (action === "grant") {
+    const normalized = username(body.username);
+    const role = typeof body.role === "string" ? body.role : "";
+    if (!normalized || !ASSIGNABLE_ADMIN_ROLES.has(role)) {
+      return reply({ error: "INVALID_INPUT", message: "اكتب اسم مستخدم صحيحاً واختر صلاحية متاحة." }, 400);
+    }
+    const target = await env.AUTH_DB.prepare(
+      "SELECT uid,username,full_name AS fullName,registration_status AS registrationStatus FROM participant_profiles WHERE event_id=? AND lower(username)=?"
+    ).bind(EVENT_ID, normalized).first();
+    if (!target) return reply({ error: "PARTICIPANT_NOT_FOUND", message: "اسم المستخدم غير موجود. يجب إنشاء حساب للمشارك أولاً." }, 404);
+    if (target.registrationStatus !== "approved") {
+      return reply({ error: "PARTICIPANT_NOT_APPROVED", message: "يجب أن يكون حساب المشرف مقبولاً أولاً." }, 409);
+    }
+    if (target.uid === session.uid) {
+      return reply({ error: "SELF_ROLE_CHANGE", message: "لا يمكن تغيير صلاحيتك من هذه الشاشة." }, 409);
+    }
+    const previous = await env.AUTH_DB.prepare(
+      "SELECT role,is_active AS isActive FROM admin_roles WHERE uid=? AND event_id=?"
+    ).bind(target.uid, EVENT_ID).first();
+    if (previous?.role === "super_admin") {
+      return reply({ error: "PROTECTED_ADMIN", message: "لا يمكن تعديل صلاحية الأدمن الرئيسي من هذه الشاشة." }, 409);
+    }
+    const statements = [];
+    if (previous && Number(previous.isActive) === 1 && previous.role !== role) {
+      statements.push(env.AUTH_DB.prepare(
+        "INSERT INTO admin_role_audit (event_id,target_uid,role,action,actor,reason,created_at) VALUES (?,?,?,'revoked',?,?,?)"
+      ).bind(EVENT_ID, target.uid, previous.role, session.uid, "استبدال الصلاحية", now));
+    }
+    statements.push(env.AUTH_DB.prepare(
+      "INSERT INTO admin_roles (uid,event_id,role,is_active,granted_by,granted_at) VALUES (?,?,?,1,?,?) ON CONFLICT(uid,event_id) DO UPDATE SET role=excluded.role,is_active=1,granted_by=excluded.granted_by,granted_at=excluded.granted_at"
+    ).bind(target.uid, EVENT_ID, role, session.uid, now));
+    statements.push(env.AUTH_DB.prepare(
+      "INSERT INTO admin_role_audit (event_id,target_uid,role,action,actor,reason,created_at) VALUES (?,?,?,'granted',?,?,?)"
+    ).bind(EVENT_ID, target.uid, role, session.uid, "منح صلاحية من لوحة الأدمن الرئيسي", now));
+    await env.AUTH_DB.batch(statements);
+    return reply({ ok: true, admin: { uid: target.uid, username: target.username, fullName: target.fullName, role, isActive: true, grantedAt: now } });
+  }
+  if (action === "revoke") {
+    const uid = typeof body.uid === "string" ? body.uid.trim() : "";
+    if (!uid || uid.length > 128 || uid === session.uid) {
+      return reply({ error: "INVALID_INPUT", message: "لا يمكن سحب صلاحيتك الحالية أو استخدام معرف غير صالح." }, 400);
+    }
+    const target = await env.AUTH_DB.prepare(
+      "SELECT role,is_active AS isActive FROM admin_roles WHERE uid=? AND event_id=?"
+    ).bind(uid, EVENT_ID).first();
+    if (!target || Number(target.isActive) !== 1) return reply({ error: "ADMIN_NOT_FOUND", message: "هذا المستخدم ليس مشرفاً نشطاً." }, 404);
+    if (target.role === "super_admin") return reply({ error: "PROTECTED_ADMIN", message: "لا يمكن سحب صلاحية الأدمن الرئيسي من هذه الشاشة." }, 409);
+    await env.AUTH_DB.batch([
+      env.AUTH_DB.prepare("UPDATE admin_roles SET is_active=0 WHERE uid=? AND event_id=?").bind(uid, EVENT_ID),
+      env.AUTH_DB.prepare("INSERT INTO admin_role_audit (event_id,target_uid,role,action,actor,reason,created_at) VALUES (?,?,?,'revoked',?,?,?)").bind(EVENT_ID, uid, target.role, session.uid, "سحب الصلاحية من لوحة الأدمن الرئيسي", now)
+    ]);
+    return reply({ ok: true });
+  }
+  return reply({ error: "INVALID_ACTION", message: "الإجراء غير صالح." }, 400);
+}
+
 async function requireCircleAdmin(env, uid) {
   const role = await roleFor(env, uid);
-  return ["super_admin", "circle_admin"].includes(role) ? role : null;
+  return ["super_admin", "circle_admin", "event_admin"].includes(role) ? role : null;
 }
 
 async function listAdminCircles(env, session) {
   const role = await requireCircleAdmin(env, session.uid);
   if (!role) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية إدارة الدوائر." }, 403);
   const rows = await env.AUTH_DB.prepare(
-    "SELECT c.id,c.name,c.gender,c.is_test AS isTest,c.status,c.created_at AS createdAt,c.drawn_at AS drawnAt,COUNT(cm.uid) AS memberCount FROM circles c LEFT JOIN circle_members cm ON cm.circle_id=c.id AND cm.event_id=c.event_id WHERE c.event_id=? GROUP BY c.id ORDER BY c.created_at DESC"
+    "SELECT c.id,c.name,c.gender,c.is_test AS isTest,c.status,c.created_at AS createdAt,c.drawn_at AS drawnAt,c.published_at AS publishedAt,COUNT(cm.uid) AS memberCount FROM circles c LEFT JOIN circle_members cm ON cm.circle_id=c.id AND cm.event_id=c.event_id WHERE c.event_id=? GROUP BY c.id ORDER BY c.created_at DESC"
   ).bind(EVENT_ID).all();
   const memberRows = await env.AUTH_DB.prepare(
     "SELECT cm.circle_id AS circleId,cm.uid,p.username,p.full_name AS fullName FROM circle_members cm JOIN participant_profiles p ON p.uid=cm.uid AND p.event_id=cm.event_id WHERE cm.event_id=? ORDER BY p.full_name"
@@ -201,7 +277,7 @@ async function createAdminCircle(req, env, session) {
       "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'created',?,?)"
     ).bind(EVENT_ID, id, session.uid, JSON.stringify({ name, gender, isTest }), now)
   ]);
-  return reply({ ok: true, circle: { id, name, gender, isTest, status: "open", createdAt: now, drawnAt: null, memberCount: 0, members: [] } }, 201);
+  return reply({ ok: true, circle: { id, name, gender, isTest, status: "open", createdAt: now, drawnAt: null, publishedAt: null, memberCount: 0, members: [] } }, 201);
 }
 
 async function changeCircleMember(req, env, session) {
@@ -340,6 +416,80 @@ async function drawAdminCircle(req, env, session) {
   }
 }
 
+
+async function listAdminCircleAssignments(req, env, session) {
+  if (!await requireCircleAdmin(env, session.uid)) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية معاينة القرعة." }, 403);
+  const circleId = new URL(req.url).searchParams.get("circleId") || "";
+  const circle = await env.AUTH_DB.prepare(
+    "SELECT id,name,status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+  ).bind(circleId, EVENT_ID).first();
+  if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
+  if (circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "جهّز القرعة أولاً لمعاينة التوزيع." }, 409);
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT a.giver_uid AS giverUid,g.username AS giverUsername,g.full_name AS giverName,a.receiver_uid AS receiverUid,r.username AS receiverUsername,r.full_name AS receiverName FROM secret_assignments a JOIN participant_profiles g ON g.uid=a.giver_uid AND g.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.event_id=? ORDER BY g.full_name"
+  ).bind(circleId, EVENT_ID).all();
+  return reply({ ok: true, circle: { id: circle.id, name: circle.name, publishedAt: circle.publishedAt }, assignments: rows.results || [] });
+}
+
+async function swapAdminCircleAssignments(req, env, session) {
+  if (!await requireCircleAdmin(env, session.uid)) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية تعديل القرعة." }, 403);
+  const body = await req.json();
+  const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
+  const giverA = typeof body.giverA === "string" ? body.giverA.trim() : "";
+  const giverB = typeof body.giverB === "string" ? body.giverB.trim() : "";
+  if (!circleId || !giverA || !giverB || giverA === giverB) return reply({ error: "INVALID_INPUT", message: "اختر شخصين مختلفين لتبديل المستلمين." }, 400);
+  const circle = await env.AUTH_DB.prepare(
+    "SELECT status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+  ).bind(circleId, EVENT_ID).first();
+  if (!circle || circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "لا توجد قرعة جاهزة لهذه الدائرة." }, 409);
+  if (circle.publishedAt) return reply({ error: "DRAW_PUBLISHED", message: "لا يمكن تعديل القرعة بعد نشرها." }, 409);
+  const [a, b] = await Promise.all([
+    env.AUTH_DB.prepare("SELECT receiver_uid AS receiverUid FROM secret_assignments WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(circleId, EVENT_ID, giverA).first(),
+    env.AUTH_DB.prepare("SELECT receiver_uid AS receiverUid FROM secret_assignments WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(circleId, EVENT_ID, giverB).first()
+  ]);
+  if (!a || !b) return reply({ error: "ASSIGNMENT_NOT_FOUND", message: "لم يتم العثور على التوزيع المطلوب." }, 404);
+  if (a.receiverUid === giverB || b.receiverUid === giverA) {
+    return reply({ error: "SELF_MATCH_AFTER_SWAP", message: "هذا التبديل سيجعل أحد المشتركين يهدي لنفسه. اختر شخصين آخرين." }, 409);
+  }
+  const temp = "__swap__" + crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare("UPDATE secret_assignments SET receiver_uid=? WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(temp, circleId, EVENT_ID, giverA),
+    env.AUTH_DB.prepare("UPDATE secret_assignments SET receiver_uid=? WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(a.receiverUid, circleId, EVENT_ID, giverB),
+    env.AUTH_DB.prepare("UPDATE secret_assignments SET receiver_uid=? WHERE circle_id=? AND event_id=? AND giver_uid=?").bind(b.receiverUid, circleId, EVENT_ID, giverA),
+    env.AUTH_DB.prepare("INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'assignment_swapped',?,?)").bind(EVENT_ID, circleId, session.uid, JSON.stringify({ giverA, giverB }), now)
+  ]);
+  return reply({ ok: true });
+}
+
+async function publishAdminCircleDraw(req, env, session) {
+  if (!await requireCircleAdmin(env, session.uid)) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية نشر القرعة." }, 403);
+  const body = await req.json();
+  const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
+  if (!circleId) return reply({ error: "INVALID_INPUT", message: "معرّف الدائرة غير صالح." }, 400);
+  const circle = await env.AUTH_DB.prepare(
+    "SELECT status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+  ).bind(circleId, EVENT_ID).first();
+  if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
+  if (circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "نفّذ القرعة واعرض توزيعها أولاً." }, 409);
+  if (circle.publishedAt) return reply({ error: "ALREADY_PUBLISHED", message: "تم نشر القرعة بالفعل." }, 409);
+  const integrity = await env.AUTH_DB.prepare(
+    "SELECT COUNT(*) AS total,COUNT(DISTINCT receiver_uid) AS receivers,SUM(CASE WHEN giver_uid=receiver_uid THEN 1 ELSE 0 END) AS selfMatches FROM secret_assignments WHERE circle_id=? AND event_id=?"
+  ).bind(circleId, EVENT_ID).first();
+  if (Number(integrity?.total || 0) < 2 || Number(integrity?.total || 0) !== Number(integrity?.receivers || 0) || Number(integrity?.selfMatches || 0) !== 0) {
+    return reply({ error: "INVALID_DRAW", message: "توزيع القرعة غير مكتمل أو يحتوي على تعارض. لم يتم نشره." }, 409);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const updated = await env.AUTH_DB.prepare(
+    "UPDATE circles SET published_at=? WHERE id=? AND event_id=? AND status='drawn' AND published_at IS NULL"
+  ).bind(now, circleId, EVENT_ID).run();
+  if (Number(updated.meta?.changes || 0) !== 1) return reply({ error: "ALREADY_PUBLISHED", message: "تم نشر القرعة بالفعل." }, 409);
+  await env.AUTH_DB.prepare(
+    "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'published',?,?)"
+  ).bind(EVENT_ID, circleId, session.uid, JSON.stringify({ publishedAt: now, participantCount: Number(integrity.total) }), now).run();
+  return reply({ ok: true, publishedAt: now, participantCount: Number(integrity.total) });
+}
+
 async function getMySecretAssignments(env, session) {
   const person = await env.AUTH_DB.prepare(
     "SELECT registration_status FROM participant_profiles WHERE uid=? AND event_id=?"
@@ -348,7 +498,7 @@ async function getMySecretAssignments(env, session) {
     return reply({ error: "NOT_APPROVED", message: "نتيجة القرعة متاحة للمشتركين المقبولين فقط." }, 403);
   }
   const rows = await env.AUTH_DB.prepare(
-    "SELECT c.id AS circleId,c.name AS circleName,c.is_test AS isTest,c.drawn_at AS drawnAt,p.full_name AS recipientName,p.initial_wishlist AS recipientWishlist FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles p ON p.uid=a.receiver_uid AND p.event_id=a.event_id WHERE a.event_id=? AND a.giver_uid=? AND c.status='drawn' ORDER BY c.drawn_at DESC"
+    "SELECT c.id AS circleId,c.name AS circleName,c.is_test AS isTest,c.drawn_at AS drawnAt,p.full_name AS recipientName,p.initial_wishlist AS recipientWishlist FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles p ON p.uid=a.receiver_uid AND p.event_id=a.event_id WHERE a.event_id=? AND a.giver_uid=? AND c.status='drawn' AND c.published_at IS NOT NULL ORDER BY c.drawn_at DESC"
   ).bind(EVENT_ID, session.uid).all();
   return reply({
     ok: true,
@@ -365,6 +515,68 @@ async function getMySecretAssignments(env, session) {
   });
 }
 
+
+async function getMyChatThreads(env, session) {
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT a.circle_id AS circleId,a.giver_uid AS giverUid,a.receiver_uid AS receiverUid,c.name AS circleName,c.is_test AS isTest,CASE WHEN a.giver_uid=? THEN r.full_name ELSE 'Secret Santa' END AS partnerName,CASE WHEN a.giver_uid=? THEN 'outgoing' ELSE 'incoming' END AS threadType,(SELECT m.body FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessage,(SELECT m.created_at FROM secret_messages m WHERE m.circle_id=a.circle_id AND m.event_id=a.event_id AND m.giver_uid=a.giver_uid ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS lastMessageAt,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.event_id=? AND (a.giver_uid=? OR a.receiver_uid=?) AND c.published_at IS NOT NULL ORDER BY c.published_at DESC"
+  ).bind(session.uid, session.uid, EVENT_ID, session.uid, session.uid).all();
+  return reply({ ok: true, threads: (rows.results || []).map(row => ({
+    circleId: row.circleId,
+    giverUid: row.giverUid,
+    receiverUid: row.receiverUid,
+    threadId: row.circleId + "::" + row.giverUid,
+    circleName: row.circleName,
+    isTest: Number(row.isTest) === 1,
+    threadType: row.threadType,
+    partnerName: row.partnerName,
+    lastMessage: row.lastMessage || "",
+    lastMessageAt: row.lastMessageAt || null
+  })) });
+}
+
+async function getChatMessages(req, env, session) {
+  const url = new URL(req.url);
+  const circleId = url.searchParams.get("circleId") || "";
+  const giverUid = url.searchParams.get("giverUid") || "";
+  const assignment = await env.AUTH_DB.prepare(
+    "SELECT a.receiver_uid AS receiverUid,r.full_name AS receiverName,c.published_at AS publishedAt FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id JOIN participant_profiles r ON r.uid=a.receiver_uid AND r.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at IS NOT NULL"
+  ).bind(circleId, giverUid, EVENT_ID).first();
+  if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
+    return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
+  }
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT id,sender_uid AS senderUid,body,created_at AS createdAt FROM secret_messages WHERE circle_id=? AND event_id=? AND giver_uid=? ORDER BY created_at ASC,id ASC LIMIT 200"
+  ).bind(circleId, EVENT_ID, giverUid).all();
+  return reply({ ok: true, messages: (rows.results || []).map(row => ({
+    id: row.id,
+    senderLabel: row.senderUid === session.uid ? "أنت" : session.uid === assignment.receiverUid ? "Secret Santa" : assignment.receiverName,
+    body: row.body,
+    createdAt: row.createdAt
+  })) });
+}
+
+async function sendChatMessage(req, env, session) {
+  const body = await req.json();
+  const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
+  const giverUid = typeof body.giverUid === "string" ? body.giverUid.trim() : "";
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!circleId || !giverUid || message.length < 1 || message.length > 2000) {
+    return reply({ error: "INVALID_MESSAGE", message: "اكتب رسالة من حرف واحد إلى 2000 حرف." }, 400);
+  }
+  const assignment = await env.AUTH_DB.prepare(
+    "SELECT a.receiver_uid AS receiverUid FROM secret_assignments a JOIN circles c ON c.id=a.circle_id AND c.event_id=a.event_id WHERE a.circle_id=? AND a.giver_uid=? AND a.event_id=? AND c.published_at IS NOT NULL"
+  ).bind(circleId, giverUid, EVENT_ID).first();
+  if (!assignment || (session.uid !== giverUid && session.uid !== assignment.receiverUid)) {
+    return reply({ error: "CHAT_NOT_AVAILABLE", message: "المحادثة غير متاحة لهذا الحساب أو لم يتم نشر القرعة بعد." }, 403);
+  }
+  const id = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.prepare(
+    "INSERT INTO secret_messages (id,circle_id,event_id,giver_uid,receiver_uid,sender_uid,body,created_at) VALUES (?,?,?,?,?,?,?,?)"
+  ).bind(id, circleId, EVENT_ID, giverUid, assignment.receiverUid, session.uid, message, now).run();
+  return reply({ ok: true, message: { id, createdAt: now } }, 201);
+}
+
 function decodeDoc(doc){if(!doc?.fields)return null;const o={};for(const [k,v] of Object.entries(doc.fields))o[k]=v.stringValue??v.booleanValue??v.timestampValue??v.integerValue??null;return o;}
 async function readProfile(env,token,uid){const u="https://firestore.googleapis.com/v1/projects/"+env.FIREBASE_PROJECT_ID+"/databases/(default)/documents/profiles/"+encodeURIComponent(uid),r=await fetch(u,{headers:{authorization:"Bearer "+token}});return r.ok?decodeDoc(await r.json()):null;}
 async function writeProfile(env,token,p){const f={};for(const k of ["uid","eventId","username","fullName","phone","birthDate","gender","registrationStatus","initialWishlist","policyVersion"])f[k]={stringValue:p[k]};f.consentAccepted={booleanValue:true};f.consentAcceptedAt={timestampValue:p.createdAt};f.createdAt={timestampValue:p.createdAt};const u="https://firestore.googleapis.com/v1/projects/"+env.FIREBASE_PROJECT_ID+"/databases/(default)/documents/profiles?documentId="+encodeURIComponent(p.uid),r=await fetch(u,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token},body:JSON.stringify({fields:f})});return r.ok;}
@@ -373,12 +585,14 @@ async function getSession(req,env){const h=req.headers.get("Authorization")||"";
 async function limit(env,key,ip){const k=await mac(env,key+":"+ip),n=Math.floor(Date.now()/1000),edge=n-900;await env.AUTH_DB.prepare("INSERT INTO auth_attempts(attempt_key,window_started_at,attempts) VALUES(?,?,1) ON CONFLICT(attempt_key) DO UPDATE SET attempts=CASE WHEN auth_attempts.window_started_at<? THEN 1 ELSE auth_attempts.attempts+1 END,window_started_at=CASE WHEN auth_attempts.window_started_at<? THEN excluded.window_started_at ELSE auth_attempts.window_started_at END").bind(k,n,edge,edge).run();const r=await env.AUTH_DB.prepare("SELECT attempts FROM auth_attempts WHERE attempt_key=?").bind(k).first();return Number(r?.attempts||0)>10;}
 async function register(req,env){const b=await req.json(),u=username(b.username),p=phone(b.phone),name=typeof b.fullName==="string"?b.fullName.trim():"",pw=typeof b.password==="string"?b.password:"",wish=typeof b.initialWishlist==="string"?b.initialWishlist.trim():"";if(!u)return reply({error:"INVALID_USERNAME",message:"اسم المستخدم من 3 إلى 24 حرفاً إنجليزياً أو رقماً، ويمكن استخدام . _ -."},400);if(pw.length<10||pw.length>128)return reply({error:"INVALID_PASSWORD",message:"كلمة المرور يجب ألا تقل عن 10 أحرف."},400);if(name.length<2||name.length>100)return reply({error:"INVALID_NAME",message:"اكتب الاسم بالكامل."},400);if(!p)return reply({error:"INVALID_PHONE",message:"أدخل رقم موبايل مصري صحيحاً."},400);if(!adult(b.birthDate))return reply({error:"AGE_RESTRICTION",message:"التسجيل متاح لمن بلغوا 18 سنة فقط."},400);if(!["male","female"].includes(b.gender))return reply({error:"INVALID_GENDER",message:"اختر النوع."},400);if(wish.length<3||wish.length>2000)return reply({error:"INVALID_WISHLIST",message:"اكتب قائمة أمنيات مختصرة."},400);if(b.consentAccepted!==true)return reply({error:"CONSENT_REQUIRED",message:"يجب الموافقة على الشروط وسياسة الخصوصية."},400);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"register",ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const ph=await mac(env,p),dup=await env.AUTH_DB.prepare("SELECT uid FROM identity_map WHERE username_normalized=? OR phone_hash=?").bind(u,ph).first();if(dup)return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);const alias="ss_"+b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[-_]/g,""),email=alias+"@"+env.FIREBASE_PROJECT_ID+".firebaseapp.com";let a;try{a=await firebase(env,"signUp",{email,password:pw});}catch(e){const m=String(e),msg=m.includes("WEAK_PASSWORD")?"كلمة المرور ضعيفة.":m.includes("OPERATION_NOT_ALLOWED")?"مزود المصادقة غير مفعل في Firebase.":"تعذر إنشاء الحساب. حاول مرة أخرى.";return reply({error:"REGISTRATION_FAILED",message:msg},400);}const now=Math.floor(Date.now()/1000);try{await env.AUTH_DB.prepare("INSERT INTO identity_map(uid,username_normalized,phone_hash,auth_email,registration_state,created_at,updated_at) VALUES(?,?,?,?, 'active',?,?)").bind(a.localId,u,ph,email,now,now).run();}catch{await delAuth(env,a.idToken);return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);}const createdAt=new Date().toISOString(),profile={uid:a.localId,eventId:EVENT_ID,username:u,fullName:name,phone:p,birthDate:b.birthDate,gender:b.gender,registrationStatus:"pending",initialWishlist:wish,policyVersion:POLICY,createdAt};if(!await writeProfile(env,a.idToken,profile)){await env.AUTH_DB.prepare("DELETE FROM identity_map WHERE uid=?").bind(a.localId).run();await delAuth(env,a.idToken);return reply({error:"PROFILE_CREATE_FAILED",message:"تعذر حفظ البيانات. لم يكتمل التسجيل."},503);}const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,a.localId,a),profile:indexedProfile});}
 async function login(req,env){const b=await req.json(),u=username(b.username),pw=typeof b.password==="string"?b.password:"";if(!u||!pw)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"login:"+u,ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const row=await env.AUTH_DB.prepare("SELECT uid,auth_email FROM identity_map WHERE username_normalized=? AND registration_state='active'").bind(u).first();if(!row)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);let a;try{a=await firebase(env,"signInWithPassword",{email:row.auth_email,password:pw});}catch{return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);}if(a.localId!==row.uid)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const profile=await readProfile(env,a.idToken,row.uid);if(!profile)return reply({error:"PROFILE_NOT_FOUND",message:"الحساب يحتاج إلى مراجعة الإدارة."},403);const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,row.uid,a),profile:indexedProfile});}
-export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/access"&&req.method==="GET"){
+export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/roles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoles(env,s));}
+      if(path==="/admin/roles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeAdminRole(req,env,s));}
+      if(path==="/admin/access"&&req.method==="GET"){
         const s=await getSession(req,env);
         if(!s)return done(reply({error:"UNAUTHENTICATED"},401));
         const role=await roleFor(env,s.uid);
         if(role==="participant")return done(reply({error:"FORBIDDEN",message:"ليس لديك صلاحية دخول لوحة الإدارة."},403));
-        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:moderate"]:["photos:moderate"]}));
+        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="event_admin"?["participants:read","participants:approve","participants:reject","participants:suspend","circles:manage","draw:manage","chat:read","chat:send"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:moderate"]:["photos:moderate"]}));
       }
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}
@@ -387,5 +601,11 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       if(path==="/admin/circles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminCircle(req,env,s));}
       if(path==="/admin/circles/members"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeCircleMember(req,env,s));}
       if(path==="/admin/circles/draw"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await drawAdminCircle(req,env,s));}
+      if(path==="/admin/circles/assignments"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircleAssignments(req,env,s));}
+      if(path==="/admin/circles/swap"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await swapAdminCircleAssignments(req,env,s));}
+      if(path==="/admin/circles/publish"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await publishAdminCircleDraw(req,env,s));}
+      if(path==="/chat/threads"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getMyChatThreads(env,s));}
+      if(path==="/chat/messages"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getChatMessages(req,env,s));}
+      if(path==="/chat/messages"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await sendChatMessage(req,env,s));}
       if(path==="/matches/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await getMySecretAssignments(env,s));}
       if(path==="/auth/logout"&&req.method==="POST"){const s=await getSession(req,env);if(s)await env.AUTH_DB.prepare("DELETE FROM app_sessions WHERE token_hash=?").bind(s.hash).run();return done(reply({ok:true}));}return done(reply({error:"NOT_FOUND"},404));}catch(e){console.error("api_error",path,String(e));return done(reply({error:"INTERNAL_ERROR",message:"حدث خطأ غير متوقع. حاول مرة أخرى."},500));}}};
