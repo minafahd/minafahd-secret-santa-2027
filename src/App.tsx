@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
   Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
-  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert
+  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield
 } from "lucide-react";
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus,
-  getAdminCircles, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
-  type ParticipantProfile, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
-  type AdminCircle, type MySecretAssignment
+  getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
+  getAdminRoles, changeAdminRole, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
+  getMyChatThreads, getChatMessages, sendChatMessage,
+  type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
+  type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleEntry,
+  type SecretChatThread, type SecretChatMessage
 } from "./lib/api";
 
 type Screen = "home" | "login" | "register" | "admin";
@@ -39,6 +42,10 @@ function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { la
 
 
 
+function isAdminRole(role?: AdminRole): boolean {
+  return Boolean(role && role !== "participant");
+}
+
 const adminStatusLabels: Record<string, string> = {
   pending: "في انتظار المراجعة",
   approved: "مقبول",
@@ -46,8 +53,11 @@ const adminStatusLabels: Record<string, string> = {
   suspended: "موقوف"
 };
 
-function AdminDashboard({ onBack }: { onBack: () => void }) {
-  const [activeTab, setActiveTab] = useState<"registrations" | "circles">("registrations");
+function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role: AdminRole; currentUid: string }) {
+  const canSeeParticipants = ["super_admin", "event_admin", "registration_admin"].includes(role);
+  const canSeeCircles = ["super_admin", "event_admin", "circle_admin"].includes(role);
+  const isSuperAdmin = role === "super_admin";
+  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins">(canSeeParticipants ? "registrations" : "circles");
   const [items, setItems] = useState<AdminParticipant[]>([]);
   const [summary, setSummary] = useState<AdminParticipantSummary>({
     total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
@@ -66,6 +76,7 @@ function AdminDashboard({ onBack }: { onBack: () => void }) {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
   useEffect(() => {
+    if (!canSeeParticipants) { setLoadingList(false); return; }
     let active = true;
     setLoadingList(true);
     setAdminError("");
@@ -81,7 +92,7 @@ function AdminDashboard({ onBack }: { onBack: () => void }) {
       })
       .finally(() => { if (active) setLoadingList(false); });
     return () => { active = false; };
-  }, [page, statusFilter, genderFilter, search, refresh]);
+  }, [page, statusFilter, genderFilter, search, refresh, canSeeParticipants]);
 
   async function changeStatus(participant: AdminParticipant, nextStatus: AdminParticipantStatus) {
     const label = adminStatusLabels[nextStatus];
@@ -120,11 +131,12 @@ function AdminDashboard({ onBack }: { onBack: () => void }) {
       </div>
 
       <div className="admin-tabs">
-        <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>طلبات التسجيل</button>
-        <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>
+        {canSeeParticipants && <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>المشاركون والتسجيلات</button>}
+        {canSeeCircles && <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>}
+        {isSuperAdmin && <button type="button" className={activeTab === "admins" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("admins")}>إدارة المشرفين</button>}
       </div>
 
-      {activeTab === "circles" ? <AdminCircles /> : <>
+      {activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
         <div className="admin-stats">
           {statCards.map(card => <div className="admin-stat" key={card.key}>
             <span>{card.label}</span>
@@ -198,14 +210,98 @@ function AdminDashboard({ onBack }: { onBack: () => void }) {
             <button className="secondary-button" type="button" disabled={page >= pageCount || loadingList} onClick={() => setPage(value => Math.min(pageCount, value + 1))}>التالي</button>
           </div>
         </div>
-      </>}
+      </> : <div className="pending-card"><Shield size={22}/><div><h3 className="font-bold">لا توجد لوحة متاحة لهذا الدور</h3><p className="mt-1 text-sm leading-7">اطلب من الأدمن الرئيسي تحديد الصلاحية المناسبة لحسابك.</p></div></div>}
     </div>
   </section>;
 }
 
+function AdminRoles({ currentUid }: { currentUid: string }) {
+  const [admins, setAdmins] = useState<AdminRoleEntry[]>([]);
+  const [username, setUsername] = useState("");
+  const [role, setRole] = useState<"event_admin" | "registration_admin" | "circle_admin">("event_admin");
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    getAdminRoles()
+      .then(result => { if (active) setAdmins(result.admins || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المشرفين."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [refresh]);
+
+  async function grantRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWorking(true); setError(""); setNotice("");
+    try {
+      const result = await changeAdminRole({ action: "grant", username: username.trim(), role });
+      setUsername("");
+      setNotice(result.admin ? "تم منح " + result.admin.fullName + " صلاحية " + (role === "event_admin" ? "مساعد إدارة الحدث" : role === "registration_admin" ? "إدارة التسجيلات" : "إدارة الدوائر والقرعة") + "." : "تم تحديث الصلاحية.");
+      setRefresh(value => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر منح الصلاحية.");
+    } finally { setWorking(false); }
+  }
+
+  async function revoke(admin: AdminRoleEntry) {
+    if (!window.confirm("هل تريد سحب صلاحية الإدارة من " + (admin.fullName || admin.username) + "؟")) return;
+    setWorking(true); setError(""); setNotice("");
+    try {
+      await changeAdminRole({ action: "revoke", uid: admin.uid });
+      setNotice("تم سحب الصلاحية بنجاح.");
+      setRefresh(value => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر سحب الصلاحية.");
+    } finally { setWorking(false); }
+  }
+
+  const roleName = (value: string) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value;
+
+  return <div className="admin-page">
+    <div className="admin-table-header"><div><h2>إدارة المشرفين</h2><p className="mt-1 text-sm text-slate-500">الأدمن الرئيسي وحده يستطيع منح الصلاحيات أو سحبها.</p></div></div>
+    <form className="admin-filters" onSubmit={grantRole}>
+      <label className="admin-search"><span>اسم المستخدم للمشارك المقبول</span><input value={username} onChange={event => setUsername(event.target.value)} required minLength={3} maxLength={24} dir="ltr" placeholder="username"/></label>
+      <label><span>الصلاحية</span><select value={role} onChange={event => setRole(event.target.value as typeof role)}>
+        <option value="event_admin">مساعد إدارة الحدث — التسجيلات والدوائر والشات</option>
+        <option value="registration_admin">إدارة التسجيلات فقط</option>
+        <option value="circle_admin">إدارة الدوائر والقرعة</option>
+      </select></label>
+      <button className="primary-button" type="submit" disabled={working || username.trim().length < 3}>{working ? "جاري الحفظ..." : "إضافة كمشرف"}</button>
+    </form>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
+    <div className="admin-table-wrap">
+      <table className="admin-table">
+        <thead><tr><th>المشرف</th><th>الصلاحية</th><th>الحالة</th><th>تاريخ المنح</th><th>الإجراء</th></tr></thead>
+        <tbody>
+          {loading ? <tr><td colSpan={5} className="admin-empty">جاري تحميل المشرفين...</td></tr> :
+            admins.length === 0 ? <tr><td colSpan={5} className="admin-empty">لا يوجد مشرفون مسجلون.</td></tr> :
+            admins.map(admin => <tr key={admin.uid}>
+              <td><b>{admin.fullName || "مستخدم"}</b><small dir="ltr">@{admin.username || admin.uid}</small></td>
+              <td>{roleName(admin.role)}</td>
+              <td><span className={"admin-status " + (admin.isActive ? "admin-status-approved" : "admin-status-suspended")}>{admin.isActive ? "نشط" : "موقوف"}</span></td>
+              <td>{admin.grantedAt ? new Date(admin.grantedAt * 1000).toLocaleDateString("ar-EG") : "—"}</td>
+              <td>{admin.role !== "super_admin" && admin.isActive && admin.uid !== currentUid ? <button className="admin-action admin-action-rejected" type="button" disabled={working} onClick={() => void revoke(admin)}>سحب الصلاحية</button> : <small>{admin.role === "super_admin" ? "صلاحية محمية" : "حسابك الحالي"}</small>}</td>
+            </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p className="circle-helper">يجب أن يكون المستخدم مسجلاً ومقبولاً على الموقع أولاً. لا يمكن ترقية أي حساب إلى أدمن رئيسي من هذه الشاشة.</p>
+  </div>;
+}
+
 function AdminCircles() {
   const [circles, setCircles] = useState<AdminCircle[]>([]);
-  const [people, setPeople] = useState<AdminParticipant[]>([]);
+  const [people, setPeople] = useState<CircleEligibleParticipant[]>([]);
+  const [assignments, setAssignments] = useState<AdminCircleAssignment[]>([]);
+  const [selectedGivers, setSelectedGivers] = useState<string[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [selectedCircleId, setSelectedCircleId] = useState("");
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
   const [circleName, setCircleName] = useState("دائرة تجريبية - شباب");
@@ -224,12 +320,12 @@ function AdminCircles() {
     setError("");
     Promise.all([
       getAdminCircles(),
-      getAdminParticipants({ page: 1, limit: 50, status: "approved", gender: "all", search: "" })
+      getEligibleCircleParticipants()
     ]).then(([circleResult, peopleResult]) => {
       if (!active) return;
       const nextCircles = circleResult.circles || [];
       setCircles(nextCircles);
-      setPeople(peopleResult.items || []);
+      setPeople(peopleResult.participants || []);
       setSelectedCircleId(current => current || nextCircles[0]?.id || "");
     }).catch(reason => {
       if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل الدوائر والمشتركين.");
@@ -240,6 +336,23 @@ function AdminCircles() {
   useEffect(() => {
     setSelectedUids(selectedCircle?.members.map(member => member.uid) || []);
   }, [selectedCircleId, circles]);
+
+  useEffect(() => {
+    if (!selectedCircle || selectedCircle.status !== "drawn") {
+      setAssignments([]);
+      setSelectedGivers([]);
+      setPreviewError("");
+      return;
+    }
+    let active = true;
+    setPreviewLoading(true);
+    setPreviewError("");
+    getAdminCircleAssignments(selectedCircle.id)
+      .then(result => { if (active) setAssignments(result.assignments || []); })
+      .catch(reason => { if (active) setPreviewError(reason instanceof Error ? reason.message : "تعذر تحميل معاينة القرعة."); })
+      .finally(() => { if (active) setPreviewLoading(false); });
+    return () => { active = false; };
+  }, [selectedCircleId, selectedCircle?.status, refresh]);
 
   async function handleCreateCircle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -293,13 +406,41 @@ function AdminCircles() {
     setNotice("");
     try {
       const result = await drawAdminCircle(selectedCircle.id);
-      setNotice(`تمت القرعة بنجاح لـ ${result.circle.participantCount} مشتركين. كل مشترك سيشاهد الشخص الذي سيهديه فقط عند تسجيل الدخول.`);
+      setNotice("تم تجهيز قرعة " + result.circle.participantCount + " مشتركاً. راجع جدول التوزيع وبدّل بين أي شخصين قبل النشر.");
       setRefresh(value => value + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر إجراء القرعة.");
     } finally {
       setWorking(false);
     }
+  }
+
+
+  async function swapSelectedAssignments() {
+    if (!selectedCircle || selectedGivers.length !== 2) return;
+    setWorking(true); setError(""); setNotice("");
+    try {
+      await swapAdminCircleAssignments(selectedCircle.id, selectedGivers[0], selectedGivers[1]);
+      setSelectedGivers([]);
+      const result = await getAdminCircleAssignments(selectedCircle.id);
+      setAssignments(result.assignments || []);
+      setNotice("تم تبديل المستلمين بنجاح. راجع الجدول قبل النشر.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر تبديل المستلمين.");
+    } finally { setWorking(false); }
+  }
+
+  async function publishDraw() {
+    if (!selectedCircle) return;
+    if (!window.confirm("سيتم نشر قرعة «" + selectedCircle.name + "» وفتح الشات للمشاركين. بعد النشر لن يمكن تغيير التوزيع. هل تريد المتابعة؟")) return;
+    setWorking(true); setError(""); setNotice("");
+    try {
+      const result = await publishAdminCircleDraw(selectedCircle.id);
+      setNotice("تم نشر القرعة وفتح المحادثات لـ " + result.participantCount + " مشاركاً.");
+      setRefresh(value => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر نشر القرعة.");
+    } finally { setWorking(false); }
   }
 
   const assignedOfficialElsewhere = new Set(
@@ -336,7 +477,7 @@ function AdminCircles() {
           circles.map(circle => <button type="button" key={circle.id} className={"circle-list-item " + (circle.id === selectedCircleId ? "circle-list-item-active" : "")} onClick={() => setSelectedCircleId(circle.id)}>
             <b>{circle.name}</b>
             <span>{circle.gender === "male" ? "أولاد" : "بنات"} · {circle.isTest ? "تجريبية" : "رسمية"}</span>
-            <small>{circle.memberCount} أعضاء · {circle.status === "open" ? "مفتوحة" : circle.status === "drawn" ? "تمت القرعة" : circle.status === "drawing" ? "جارٍ إجراء القرعة" : "مغلقة"}</small>
+            <small>{circle.memberCount} أعضاء · {circle.status === "open" ? "مفتوحة" : circle.status === "drawn" ? (circle.publishedAt ? "منشورة" : "جاهزة للنشر") : circle.status === "drawing" ? "جارٍ تجهيز القرعة" : "مغلقة"}</small>
           </button>)}
       </aside>
 
@@ -344,7 +485,7 @@ function AdminCircles() {
         {!selectedCircle ? <div className="admin-empty">أنشئ دائرة جديدة لبدء التجربة.</div> : <>
           <div className="circle-detail-heading">
             <div><h3>{selectedCircle.name}</h3><p>{selectedCircle.isTest ? "دائرة تجريبية" : "دائرة رسمية"} · {selectedCircle.gender === "male" ? "أولاد" : "بنات"}</p></div>
-            <span className={"admin-status " + (selectedCircle.status === "drawn" ? "admin-status-approved" : "admin-status-pending")}>{selectedCircle.status === "drawn" ? "تمت القرعة" : selectedCircle.status === "open" ? "مفتوحة للتعديل" : "مقفولة"}</span>
+            <span className={"admin-status " + (selectedCircle.publishedAt ? "admin-status-approved" : "admin-status-pending")}>{selectedCircle.status === "drawn" ? (selectedCircle.publishedAt ? "منشورة" : "جاهزة للنشر") : selectedCircle.status === "open" ? "مفتوحة للتعديل" : "مقفولة"}</span>
           </div>
           <div className="circle-member-toolbar">
             <span>الأعضاء المختارون: <b>{selectedUids.length}</b></span>
@@ -360,11 +501,31 @@ function AdminCircles() {
           <div className="circle-actions">
             {selectedCircle.status === "open" && <button className="secondary-button" type="button" disabled={working} onClick={() => void saveMembers()}>{working ? "جاري الحفظ..." : "حفظ الأعضاء"}</button>}
             <button className="primary-button" type="button" disabled={working || selectedCircle.status !== "open" || selectedCircle.memberCount < 2} onClick={() => void runDraw()}>
-              {working ? "جاري التنفيذ..." : "إجراء القرعة"}
+              {working ? "جاري التنفيذ..." : "تجهيز معاينة القرعة"}
             </button>
           </div>
           {selectedCircle.memberCount < 2 && selectedCircle.status === "open" && <p className="circle-helper">أضف مشتركين مقبولين اثنين على الأقل قبل إجراء القرعة.</p>}
-          {selectedCircle.status === "drawn" && <p className="circle-helper">تم إغلاق هذه الدائرة بعد القرعة. لإعادة التجربة، أنشئ دائرة تجريبية جديدة.</p>}
+          {selectedCircle.status === "drawn" && <div className="draw-preview">
+            <div className="draw-preview-heading">
+              <div><h4>معاينة توزيع القرعة</h4><p>راجع التوزيع بالكامل. اختر شخصين لتبديل المستلمين بينهما قبل النشر.</p></div>
+              <span className={"admin-status " + (selectedCircle.publishedAt ? "admin-status-approved" : "admin-status-pending")}>{selectedCircle.publishedAt ? "تم النشر" : "غير منشورة"}</span>
+            </div>
+            {previewError && <div className="notice-error"><CircleAlert size={18}/>{previewError}</div>}
+            {previewLoading ? <p className="circle-helper">جاري تحميل التوزيع...</p> : assignments.length === 0 ? <p className="admin-empty">لا يوجد توزيع محفوظ لهذه الدائرة.</p> :
+              <div className="admin-table-wrap draw-preview-table"><table className="admin-table">
+                <thead><tr><th>اختيار</th><th>الشخص الذي سيهدي</th><th>سيهدي إلى</th></tr></thead>
+                <tbody>{assignments.map(assignment => <tr key={assignment.giverUid}>
+                  <td><input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
+                  <td><b>{assignment.giverName}</b><small dir="ltr">@{assignment.giverUsername}</small></td>
+                  <td><b>{assignment.receiverName}</b><small dir="ltr">@{assignment.receiverUsername}</small></td>
+                </tr>)}</tbody>
+              </table></div>}
+            {selectedCircle.publishedAt ? <p className="circle-helper">تم نشر النتيجة. ظهرت لكل مشارك نتيجته الخاصة وأصبحت المحادثات متاحة.</p> :
+              <div className="circle-actions">
+                <button className="secondary-button" type="button" disabled={working || selectedGivers.length !== 2} onClick={() => void swapSelectedAssignments()}>تبديل المستلمين ({selectedGivers.length}/2)</button>
+                <button className="primary-button" type="button" disabled={working || assignments.length !== selectedCircle.memberCount || assignments.length < 2} onClick={() => void publishDraw()}>{working ? "جاري النشر..." : "نشر القرعة وفتح الشات"}</button>
+              </div>}
+          </div>}
         </>}
       </section>
     </div>
@@ -408,6 +569,97 @@ function MyAssignments() {
   </div>;
 }
 
+
+function SecretChat() {
+  const [threads, setThreads] = useState<SecretChatThread[]>([]);
+  const [selectedThreadId, setSelectedThreadId] = useState("");
+  const [messages, setMessages] = useState<SecretChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const selectedThread = threads.find(thread => thread.threadId === selectedThreadId) || null;
+
+  useEffect(() => {
+    let active = true;
+    const load = () => getMyChatThreads()
+      .then(result => {
+        if (!active) return;
+        const next = result.threads || [];
+        setThreads(next);
+        setSelectedThreadId(current => current && next.some(thread => thread.threadId === current) ? current : next[0]?.threadId || "");
+      })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المحادثات."); })
+      .finally(() => { if (active) setLoadingThreads(false); });
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedThread) { setMessages([]); return; }
+    let active = true;
+    const load = () => getChatMessages(selectedThread.circleId, selectedThread.giverUid)
+      .then(result => { if (active) setMessages(result.messages || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل رسائل المحادثة."); })
+      .finally(() => { if (active) setLoadingMessages(false); });
+    setLoadingMessages(true);
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedThread?.circleId, selectedThread?.giverUid]);
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedThread || !draft.trim()) return;
+    setSending(true); setError("");
+    try {
+      await sendChatMessage(selectedThread.circleId, selectedThread.giverUid, draft.trim());
+      setDraft("");
+      const result = await getChatMessages(selectedThread.circleId, selectedThread.giverUid);
+      setMessages(result.messages || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إرسال الرسالة.");
+    } finally { setSending(false); }
+  }
+
+  return <section className="mt-8 secret-chat-panel">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div><h2 className="text-xl font-black text-navy">المحادثات السرية</h2><p className="mt-1 text-sm text-slate-500">تظهر المحادثات بعد نشر القرعة فقط، وهوية الـ Secret Santa تظل مخفية.</p></div>
+      <span className="assignment-label">{threads.length} محادثة</span>
+    </div>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {loadingThreads ? <div className="pending-card"><Clock3 size={22}/><p>جاري تحميل المحادثات...</p></div> :
+      threads.length === 0 ? <div className="pending-card"><MessageCircle size={24}/><div><h3 className="font-bold">الشات لم يُفتح بعد</h3><p className="mt-1 text-sm leading-7">ستظهر محادثاتك هنا تلقائياً بعد أن تنشر الإدارة قرعة الدائرة التي تشارك فيها.</p></div></div> :
+      <div className="secret-chat-layout">
+        <aside className="secret-chat-threads">
+          {threads.map(thread => <button type="button" key={thread.threadId} className={"secret-chat-thread " + (thread.threadId === selectedThreadId ? "secret-chat-thread-active" : "")} onClick={() => setSelectedThreadId(thread.threadId)}>
+            <b>{thread.threadType === "outgoing" ? thread.partnerName : "Secret Santa"}</b>
+            <span>{thread.threadType === "outgoing" ? "الشخص الذي ستهديه" : "الشخص الذي سيهديك"}</span>
+            <small>{thread.circleName}{thread.isTest ? " · تجربة" : ""}</small>
+            {thread.lastMessage && <small className="secret-chat-last">{thread.lastMessage}</small>}
+          </button>)}
+        </aside>
+        <div className="secret-chat-conversation">
+          {selectedThread && <>
+            <div className="secret-chat-conversation-heading"><b>{selectedThread.threadType === "outgoing" ? selectedThread.partnerName : "Secret Santa"}</b><span>{selectedThread.circleName}</span></div>
+            <div className="secret-chat-messages">
+              {loadingMessages ? <p className="circle-helper">جاري تحميل الرسائل...</p> : messages.length === 0 ? <p className="circle-helper">ابدأ المحادثة برسالة لطيفة 🎁</p> :
+                messages.map(message => <div className={"secret-chat-message " + (message.senderLabel === "أنت" ? "secret-chat-message-me" : "")} key={message.id}>
+                  <small>{message.senderLabel}</small><p>{message.body}</p><time>{new Date(message.createdAt * 1000).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}</time>
+                </div>)}
+            </div>
+            <form className="secret-chat-compose" onSubmit={sendMessage}>
+              <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={2000} rows={2} placeholder="اكتب رسالتك..." required />
+              <button className="primary-button" type="submit" disabled={sending || !draft.trim()}>{sending ? "إرسال..." : "إرسال"} <Send size={16}/></button>
+            </form>
+          </>}
+        </div>
+      </div>}
+  </section>;
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const [profile, setProfile] = useState<ParticipantProfile | null>(null);
@@ -424,7 +676,7 @@ function App() {
 
   useEffect(() => {
     getCurrentParticipant()
-      .then(current => { setProfile(current); if (current.role === "super_admin" || current.role === "registration_admin") setScreen("admin"); })
+      .then(current => { setProfile(current); if (isAdminRole(current.role)) setScreen("admin"); })
       .catch(() => sessionStorage.removeItem("secretSanta2027Session"))
       .finally(() => setChecking(false));
   }, []);
@@ -442,7 +694,7 @@ function App() {
     try {
       const current = await loginParticipant(login.username, login.password);
       setProfile(current);
-      setScreen(current.role === "super_admin" || current.role === "registration_admin" ? "admin" : "home");
+      setScreen(isAdminRole(current.role) ? "admin" : "home");
       setNotice("تم تسجيل الدخول بنجاح.");
       setLogin({ username: "", password: "" });
     } catch (e) {
@@ -513,7 +765,7 @@ function App() {
       <div className="flex items-center gap-2">
         {profile ? <>
           <span className="hidden text-sm font-semibold text-slate-600 sm:inline">أهلاً، {profile.fullName}</span>
-          {(profile.role === "super_admin" || profile.role === "registration_admin") && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
+          {isAdminRole(profile.role) && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
           <button className="secondary-button" onClick={handleLogout} disabled={loading} type="button"><LogOut size={16} /> خروج</button>
         </> : <>
           <button className="secondary-button" onClick={() => openScreen("login")} type="button"><LogIn size={16} /> دخول</button>
@@ -525,7 +777,7 @@ function App() {
     {notice && <div className="mx-auto max-w-6xl px-5"><div className="notice-success"><CheckCircle2 size={18} />{notice}<button onClick={() => setNotice("")} type="button" aria-label="إغلاق">×</button></div></div>}
     {error && <div className="mx-auto max-w-6xl px-5"><div className="notice-error"><CircleAlert size={18} />{error}<button onClick={() => setError("")} type="button" aria-label="إغلاق">×</button></div></div>}
 
-    {profile ? screen === "admin" && (profile.role === "super_admin" || profile.role === "registration_admin") ? <AdminDashboard onBack={() => setScreen("home")} /> : <section className="mx-auto max-w-5xl px-5 py-12">
+    {profile ? screen === "admin" && isAdminRole(profile.role) ? <AdminDashboard onBack={() => setScreen("home")} role={profile.role as AdminRole} currentUid={profile.uid} /> : <section className="mx-auto max-w-5xl px-5 py-12">
       <div className="dashboard-panel">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -541,14 +793,14 @@ function App() {
         {profile.registrationStatus === "pending" ? <div className="pending-card mt-8">
           <Clock3 size={26} />
           <div><h2 className="font-bold">طلب اشتراكك وصل للإدارة</h2><p className="mt-1 text-sm leading-7">تقدر تدخل حسابك لمتابعة الحالة، لكن مميزات الحدث والدوائر والقرعة هتكون متاحة بعد موافقة الإدارة.</p></div>
-        </div> : profile.registrationStatus === "approved" ? <div className="pending-card mt-8"><CheckCircle2 size={26}/><div><h2 className="font-bold">تم قبول اشتراكك</h2><p className="mt-1 text-sm leading-7">هنفعّل مميزات الحدث في المرحلة التالية من التطوير.</p></div></div> : <div className="pending-card mt-8"><CircleAlert size={26}/><div><h2 className="font-bold">{statusLabels[profile.registrationStatus] || "حالة الحساب"}</h2><p className="mt-1 text-sm leading-7">راجع إدارة الحدث لمعرفة التفاصيل.</p></div></div>}
+        </div> : profile.registrationStatus === "approved" ? <div className="pending-card mt-8"><CheckCircle2 size={26}/><div><h2 className="font-bold">تم قبول اشتراكك</h2><p className="mt-1 text-sm leading-7">نتيجة القرعة والمحادثات هتظهر هنا بعد نشر الإدارة للقرعة.</p></div></div> : <div className="pending-card mt-8"><CircleAlert size={26}/><div><h2 className="font-bold">{statusLabels[profile.registrationStatus] || "حالة الحساب"}</h2><p className="mt-1 text-sm leading-7">راجع إدارة الحدث لمعرفة التفاصيل.</p></div></div>}
         <div className="mt-8 grid gap-4 sm:grid-cols-2">
           <div className="profile-data"><span>رقم الموبايل</span><b dir="ltr">{profile.phone}</b></div>
           <div className="profile-data"><span>تاريخ الميلاد</span><b dir="ltr">{profile.birthDate}</b></div>
           <div className="profile-data"><span>النوع</span><b>{profile.gender === "male" ? "ولد" : "بنت"}</b></div>
           <div className="profile-data"><span>قائمة الأمنيات الأولية</span><b>{profile.initialWishlist}</b></div>
         </div>
-        {profile.registrationStatus === "approved" && <MyAssignments />}
+        {profile.registrationStatus === "approved" && <><MyAssignments /><SecretChat /></>}
       </div>
     </section> : screen === "login" ? <section className="mx-auto max-w-xl px-5 py-12">
       <form className="auth-card" onSubmit={handleLogin}>
