@@ -125,10 +125,10 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
     setAdminNotice("");
     try {
       const result = await resetAdminParticipantPassword(participant.uid);
-      window.alert(
-        "تم تعيين كلمة مرور مؤقتة للمشترك: " + result.participant.fullName +
-        "\n\nكلمة المرور المؤقتة:\n" + result.temporaryPassword +
-        "\n\nانسخها وشاركها معه بشكل خاص. لن تظهر مرة أخرى، ويستطيع تغييرها بنفسه بعد تسجيل الدخول."
+      window.prompt(
+        "تم تعيين كلمة مرور مؤقتة للمشترك «" + result.participant.fullName +
+        "». انسخها من الحقل وشاركها معه بشكل خاص. لن تظهر مرة أخرى، ويستطيع تغييرها بنفسه بعد تسجيل الدخول.",
+        result.temporaryPassword
       );
       setAdminNotice("تم تعيين كلمة مرور مؤقتة لـ «" + result.participant.fullName + "» وإغلاق جلساته السابقة.");
     } catch (error) {
