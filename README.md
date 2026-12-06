@@ -40,7 +40,7 @@ The setup below is written for a fresh deployment. Do not reuse the repository o
 
 ## 1. Get your own copy
 
-Use **Use this template** on GitHub, or fork/clone the repository:
+Fork the repository or clone it directly:
 
 ```bash
 git clone https://github.com/minafahd/minafahd-secret-santa-2027.git my-secret-santa
