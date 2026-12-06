@@ -456,17 +456,18 @@ async function deleteAdminCircle(req, env, session) {
     return reply({ error: "INVALID_INPUT", message: "معرّف الدائرة غير صالح." }, 400);
   }
   const circle = await env.AUTH_DB.prepare(
-    "SELECT id,name,status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+    "SELECT id,name,is_test AS isTest,status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
   ).bind(circleId, EVENT_ID).first();
   if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
-  if (circle.publishedAt !== null) {
-    return reply({ error: "CIRCLE_ALREADY_PUBLISHED", message: "لا يمكن حذف دائرة تم نشر قرعتها." }, 409);
+  const isTestCircle = Number(circle.isTest) === 1;
+  if (circle.publishedAt !== null && !isTestCircle) {
+    return reply({ error: "CIRCLE_ALREADY_PUBLISHED", message: "لا يمكن حذف دائرة رسمية تم نشر قرعتها." }, 409);
   }
   if (circle.status === "drawing") {
     return reply({ error: "CIRCLE_BUSY", message: "الدائرة يجري تجهيزها الآن. حاول بعد انتهاء العملية." }, 409);
   }
   const lock = await env.AUTH_DB.prepare(
-    "UPDATE circles SET status='cancelled' WHERE id=? AND event_id=? AND published_at IS NULL AND status<>'drawing'"
+    "UPDATE circles SET status='cancelled',published_at=NULL WHERE id=? AND event_id=? AND status<>'drawing' AND (published_at IS NULL OR is_test=1)"
   ).bind(circleId, EVENT_ID).run();
   if (Number(lock.meta?.changes || 0) !== 1) {
     return reply({ error: "CIRCLE_BUSY_OR_PUBLISHED", message: "تعذر حذف الدائرة لأنها بدأت النشر أو يجري تعديلها." }, 409);
@@ -479,7 +480,7 @@ async function deleteAdminCircle(req, env, session) {
     env.AUTH_DB.prepare("INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'deleted',?,?)").bind(EVENT_ID, circleId, session.uid, JSON.stringify({ name: circle.name, previousStatus: circle.status }), now),
     env.AUTH_DB.prepare("DELETE FROM circles WHERE id=? AND event_id=? AND status='cancelled' AND published_at IS NULL").bind(circleId, EVENT_ID)
   ]);
-  return reply({ ok: true, deletedCircle: { id: circleId, name: circle.name } });
+  return reply({ ok: true, deletedCircle: { id: circleId, name: circle.name, wasTest: isTestCircle, wasPublished: circle.publishedAt !== null } });
 }
 
 async function listAdminCircleAssignments(req, env, session) {
