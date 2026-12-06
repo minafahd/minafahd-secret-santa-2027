@@ -3,7 +3,6 @@ main = "worker/src/index.js"
 compatibility_date = "2026-12-06"
 
 [vars]
-FIREBASE_API_KEY = "AIzaSyAKwDDY8goqv_ueIjCmtTum5f4mf10FZmU"
 FIREBASE_PROJECT_ID = "secret-santa-2027-badf8"
 APP_ORIGINS = "https://secret-santa-2027-badf8.web.app,https://secret-santa-2027-badf8.firebaseapp.com"
 
