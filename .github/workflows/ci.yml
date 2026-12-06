@@ -13,4 +13,5 @@ jobs:
           node-version: 20
       - run: npm install
       - run: npm run typecheck
+      - run: node --check worker/src/index.js
       - run: npm run build
