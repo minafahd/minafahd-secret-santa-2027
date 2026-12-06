@@ -1,5 +1,5 @@
 name = "secret-santa-2027-api"
-main = "worker/src/index.ts"
+main = "worker/src/index.js"
 compatibility_date = "2026-12-06"
 
 [vars]
