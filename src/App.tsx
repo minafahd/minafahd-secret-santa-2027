@@ -239,7 +239,8 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }, [search, statusFilter, refresh]);
 
   async function assignRole(user: AdminRoleUser) {
-    const nextRole = roleSelections[user.uid] || (user.role && user.role !== "super_admin" ? user.role : "event_admin");
+    const currentAssignableRole = user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" ? user.role : "event_admin";
+    const nextRole = roleSelections[user.uid] || currentAssignableRole;
     if (user.registrationStatus !== "approved") {
       setError("لا يمكن منح صلاحية إدارية إلا لمستخدم تم قبول اشتراكه.");
       return;
@@ -297,7 +298,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
               <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
               <td>{roleName(user.isActive ? user.role : null)}</td>
               <td>
-                <select className="role-row-select" value={roleSelections[user.uid] || (user.role && user.role !== "super_admin" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" }))}>
+                <select className="role-row-select" value={roleSelections[user.uid] || (user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" }))}>
                   <option value="event_admin">مساعد إدارة الحدث</option>
                   <option value="registration_admin">إدارة التسجيلات</option>
                   <option value="circle_admin">إدارة الدوائر والقرعة</option>
