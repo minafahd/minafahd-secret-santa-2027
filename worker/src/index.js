@@ -162,6 +162,25 @@ async function listAdminCircles(env, session) {
   });
 }
 
+
+async function listCircleEligibleParticipants(req, env, session) {
+  const role = await requireCircleAdmin(env, session.uid);
+  if (!role) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية عرض المشاركين للدوائر." }, 403);
+  const url = new URL(req.url);
+  const gender = url.searchParams.get("gender") || "all";
+  if (gender !== "all" && !["male", "female"].includes(gender)) {
+    return reply({ error: "INVALID_FILTER", message: "فلتر النوع غير صالح." }, 400);
+  }
+  const rows = gender === "all"
+    ? await env.AUTH_DB.prepare(
+        "SELECT uid,username,full_name AS fullName,gender FROM participant_profiles WHERE event_id=? AND registration_status='approved' ORDER BY full_name LIMIT 500"
+      ).bind(EVENT_ID).all()
+    : await env.AUTH_DB.prepare(
+        "SELECT uid,username,full_name AS fullName,gender FROM participant_profiles WHERE event_id=? AND registration_status='approved' AND gender=? ORDER BY full_name LIMIT 500"
+      ).bind(EVENT_ID, gender).all();
+  return reply({ ok: true, participants: rows.results || [] });
+}
+
 async function createAdminCircle(req, env, session) {
   const role = await requireCircleAdmin(env, session.uid);
   if (!role) return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية إنشاء الدوائر." }, 403);
@@ -182,7 +201,7 @@ async function createAdminCircle(req, env, session) {
       "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'created',?,?)"
     ).bind(EVENT_ID, id, session.uid, JSON.stringify({ name, gender, isTest }), now)
   ]);
-  return reply({ ok: true, circle: { id, name, gender, isTest, status: "open", memberCount: 0, members: [] } }, 201);
+  return reply({ ok: true, circle: { id, name, gender, isTest, status: "open", createdAt: now, drawnAt: null, memberCount: 0, members: [] } }, 201);
 }
 
 async function changeCircleMember(req, env, session) {
@@ -363,6 +382,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       }
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}
+      if(path==="/admin/circles/eligible"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listCircleEligibleParticipants(req,env,s));}
       if(path==="/admin/circles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircles(env,s));}
       if(path==="/admin/circles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminCircle(req,env,s));}
       if(path==="/admin/circles/members"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeCircleMember(req,env,s));}
