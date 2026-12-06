@@ -1,52 +1,247 @@
-# Secret Santa 2027
+# Secret Santa Event Platform
 
-Arabic RTL PWA foundation for St. Mina Church – Shebin El Kom.
+An Arabic RTL, mobile-friendly Secret Santa event platform built with React, TypeScript, Firebase Authentication, Cloud Firestore, Cloudflare Workers, and Cloudflare D1.
+
+This repository is configured as a reusable starting point. Each organization should connect its own Firebase project, Cloudflare account, D1 database, event ID, and hosting domain before deploying.
+
+## Features
+
+- Username-based registration and login. Firebase Authentication stores credentials; synthetic email aliases and provider tokens remain server-side.
+- Registration review: approve, reject, suspend, search, filter, and remove participants.
+- Separate participant circles for boys and girls.
+- Secure draw generation, admin preview, pre-publication swaps, and explicit draw publication.
+- Secret pair chats after publication, with an admin moderation view and messages sent as **Santa**.
+- Role-based administration: Super Admin, Event Admin, Registration Admin, Circle Admin, and Chat Moderator.
+- Participant self-service password change and admin-assisted temporary password reset (the latter requires optional Firebase Admin credentials).
+- Progressive Web App shell and responsive Arabic RTL UI.
 
 ## Technology
-React, TypeScript, Tailwind CSS, Firebase Authentication, Cloud Firestore, Cloudflare Workers + D1, Firebase Hosting, GitHub.
 
-## Strict no-billing policy
-Do not attach a payment card or enable a paid plan, Firebase Storage, Firebase Cloud Functions, or Cloudflare R2. Workers Free and D1 Free are used only within their included quotas. Stop and ask the project owner if any future step requires billing.
+| Layer | Technology |
+|---|---|
+| Frontend | React 18, TypeScript, Vite, Tailwind CSS |
+| Authentication | Firebase Authentication (Email/Password provider used internally) |
+| Profile document | Cloud Firestore |
+| Trusted backend | Cloudflare Worker |
+| Private identity, roles, sessions, event data | Cloudflare D1 |
+| Static hosting | Firebase Hosting |
+| CI | GitHub Actions |
 
-## Requirements
-- Node.js 20+
-- npm
-- Firebase CLI for Hosting and Firestore Rules
-- Wrangler CLI (included in dev dependencies)
+## Before you begin
 
-## Local frontend
-1. Copy `.env.example` to `.env.local`.
-2. Add Firebase Web App client configuration to `.env.local`. These client values are not service-account credentials.
-3. Run `npm install`.
-4. Run `npm run dev`.
-5. Run `npm run build`.
+You need:
+- Node.js 20 or newer and npm
+- A GitHub account
+- A Firebase project
+- A Cloudflare account
+- Firebase CLI and Wrangler (Wrangler is already included in this repository's dependencies)
 
-Username registration and login are being implemented through the Cloudflare Worker. The Worker keeps Firebase synthetic auth aliases and provider tokens server-side; the browser receives only an opaque application session token.
+The setup below is written for a fresh deployment. Do not reuse the repository owner's Firebase project, Cloudflare account ID, Worker URL, or D1 database. This repository intentionally uses placeholders.
 
-## Cloudflare Worker
-1. Set `API_ALLOWED_ORIGIN` in `wrangler.toml` to the exact website origin.
-2. Run `npm run worker:dev`.
-3. Test `GET /health`.
-4. Deploy only after confirming the Workers Free plan and no payment method requirement.
+## 1. Get your own copy
 
-## Firebase
-1. Create a Firebase project on Spark.
-2. Register a Web App. The public client configuration for this app is already recorded in `src/lib/firebase.ts`.
-3. Create Firestore in Native mode.
-4. Pull the latest repository rules and deploy them: `git pull` then `firebase deploy --only firestore:rules --project secret-santa-2027-badf8`.
-5. Build and deploy Hosting: `npm run build` then `firebase deploy --only hosting`.
+Use **Use this template** on GitHub, or fork/clone the repository:
 
-Do not enable Firebase Storage or Firebase Cloud Functions under the strict no-card policy.
+```bash
+git clone https://github.com/minafahd/minafahd-secret-santa-2027.git my-secret-santa
+cd my-secret-santa
+npm install
+```
 
-## First Super Admin
-See `docs/ADMIN-BOOTSTRAP.md`. Admin roles are server-managed in Cloudflare D1; there is no public self-promotion endpoint. The role schema and `/admin/access` check are implemented, but the full admin dashboard and management endpoints are still pending.
+If you want to publish your own derivative, keep the MIT license notice.
 
-## Security status
-Firestore rules deny all client reads/writes in Phase 1. No service-account key is included. Do not loosen rules merely to make the UI work. Implement and test narrow policies feature by feature.
+## 2. Create and configure Firebase
 
-## Current limitations
-- Registration should not be tested until the updated Firestore rules are published.
-- No cloud image uploads.
-- No complete admin dashboard.
-- No draw/chat APIs.
-- PWA shell is present; production installation and offline behavior need device testing.
+1. Create a new Firebase project.
+2. Register a **Web App** in Project settings and copy its public web configuration.
+3. In **Authentication → Sign-in method**, enable **Email/Password**. The app uses this provider through the Worker; participants still sign in with the username shown in the website.
+4. Create the default Cloud Firestore database in Native mode.
+5. Keep the project on the plan you intend to use. This project does not require Firebase Storage or Firebase Cloud Functions.
+
+Create a local/production frontend environment file from the example:
+
+```bash
+cp .env.example .env.local
+```
+
+Fill these values from your Firebase Web App:
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_AUTH_DOMAIN`
+- `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_MESSAGING_SENDER_ID`
+- `VITE_FIREBASE_APP_ID`
+
+Also set `VITE_APP_TITLE`, `VITE_ORGANIZATION_NAME`, and `VITE_EVENT_YEAR` for your event.
+
+These `VITE_FIREBASE_*` values are public browser configuration, **not** service-account credentials. Never put a service-account JSON key in a Vite environment variable.
+
+## 3. Configure the event ID and Firestore rules
+
+Choose a short event identifier using only letters, numbers, hyphens, and underscores. For example: `youth-secret-santa-2027`.
+
+Set the exact same value in both places:
+- `EVENT_ID` in `wrangler.toml`
+- `request.resource.data.eventId` in `firestore.rules`
+
+Do not leave `change-this-event-id` in a real deployment. The Worker and Firestore rules must use the same event ID.
+
+The registration policy version is currently `2027-v1` in the Worker and Firestore rules. Keep those values aligned if you customize them.
+
+## 4. Create your Cloudflare D1 database
+
+Login to Cloudflare:
+
+```bash
+npx wrangler login
+npx wrangler d1 create secret-santa-auth
+```
+
+Wrangler prints the new database UUID. Copy it into `wrangler.toml`:
+- `database_name`: the database name you created
+- `database_id`: the UUID returned by Wrangler
+- `binding` must remain `AUTH_DB`
+- `migrations_dir` must remain `migrations`
+
+You may uncomment `account_id` if Wrangler cannot determine your account automatically.
+
+The root `migrations/` folder is the canonical migration directory. Apply the complete schema to your new remote database:
+
+```bash
+npx wrangler d1 migrations apply secret-santa-auth --remote
+```
+
+Replace `secret-santa-auth` with your database name if you chose a different one. The migrations create the identity registry, sessions, admin roles, participant review, circles, draws, chat, and safety constraints.
+
+## 5. Configure and deploy the Worker
+
+Edit `wrangler.toml`:
+- `FIREBASE_PROJECT_ID`: your Firebase Project ID
+- `EVENT_ID`: the same event ID used in Firestore rules
+- `APP_ORIGINS`: comma-separated exact browser origins, normally `https://YOUR_PROJECT_ID.web.app,https://YOUR_PROJECT_ID.firebaseapp.com`
+- D1 name and ID as described above
+
+Add the required secrets. Wrangler prompts for each value; use values from your own Firebase project and generate two different random values:
+
+```bash
+npx wrangler secret put FIREBASE_API_KEY
+openssl rand -base64 32
+npx wrangler secret put INDEX_PEPPER
+openssl rand -base64 32
+npx wrangler secret put SESSION_ENCRYPTION_KEY
+```
+
+Paste the generated random values into the corresponding Wrangler prompts. Keep the two generated values different and store them in your organization's secure password/secrets manager. Losing either key can prevent the Worker from reading its private D1 identity/session data.
+
+Deploy the Worker:
+
+```bash
+npm run worker:deploy
+```
+
+Wrangler prints the Worker URL. Set that URL in `.env.production` (create it from `.env.example`):
+
+```bash
+VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
+```
+
+The Worker URL and `APP_ORIGINS` must match your deployment. If you add a custom domain, add its exact origin to `APP_ORIGINS` and redeploy the Worker.
+
+## 6. Deploy Firestore rules and the website
+
+Login to Firebase CLI and deploy the rules:
+
+```bash
+npx firebase-tools login
+npx firebase-tools deploy --only firestore:rules --project YOUR_FIREBASE_PROJECT_ID
+npm run build
+npx firebase-tools deploy --only hosting --project YOUR_FIREBASE_PROJECT_ID
+```
+
+Replace `YOUR_FIREBASE_PROJECT_ID` with your own Firebase project ID. The repository's `.firebaserc` is a placeholder and must be edited or bypassed with the explicit `--project` option as above.
+
+Open the Firebase Hosting URL and verify that the landing page loads. Test registration and login before inviting participants.
+
+## 7. Create the first Super Admin
+
+There is intentionally **no public "make me an admin" button or API**. The first Super Admin is granted directly in D1 by the trusted project owner. After that, the Super Admin can grant and revoke the other admin roles through the website.
+
+1. Open your newly deployed website.
+2. Register the owner account using the normal registration form. Save the username and password in a password manager. Do not send passwords through GitHub, chat, screenshots, or source files.
+3. Complete the registration. The account initially appears as pending.
+4. In Cloud Shell or a terminal with Wrangler logged in to the same Cloudflare account, run:
+
+   ```bash
+   bash scripts/bootstrap-super-admin.sh
+   ```
+
+5. Enter the D1 database name, the event ID, and the registered username when prompted.
+6. Review the final D1 query result. It should show the owner username, `approved`, `super_admin`, and `is_active = 1`.
+7. Sign out of the website and sign in again. The account should open the admin dashboard.
+
+The bootstrap script:
+- only selects an active account that already exists in this event's registration index;
+- approves that account in the private D1 registration index;
+- creates the first Super Admin only when the event has no active Super Admin;
+- writes an audit record;
+- does not ask for, read, or store the account password.
+
+If the final query returns no matching user, complete registration first and verify the username and event ID. If an active Super Admin already exists, the script deliberately refuses to create a second first-admin account.
+
+See [docs/ADMIN-BOOTSTRAP.md](docs/ADMIN-BOOTSTRAP.md) for details.
+
+## 8. Manage additional administrators
+
+After signing in as Super Admin, open **Admin Dashboard → Admin Management** and assign roles to approved participants.
+
+| Role | Main responsibility |
+|---|---|
+| Super Admin | Full control, including management of other admin roles |
+| Event Admin | Registration review, circles, draw, and chat |
+| Registration Admin | Participant registration review |
+| Circle Admin | Circles and draw preparation |
+| Chat Moderator | Read and respond to published Secret Santa chats |
+
+Do not promote someone unless they are trusted to access the data allowed by their role. Chat Moderators and Event Admins can read the participant conversations after a draw is published.
+
+## Optional: admin-assisted password reset
+
+Participants can change their own password after entering their current password. To let an administrator generate a temporary password for another participant, configure a Google Cloud service account with the Firebase Authentication Admin role and store its complete JSON as the Cloudflare Worker secret `FIREBASE_SERVICE_ACCOUNT_JSON`.
+
+Never commit that JSON file. This optional integration is not required for registration, login, draw, or chat.
+
+## Local development
+
+1. Copy `.env.example` to `.env.local` and set Firebase Web App values.
+2. Copy `.dev.vars.example` to `.dev.vars` and set the Worker secrets for local development.
+3. Make sure `wrangler.toml` contains your Firebase project, event ID, and D1 binding.
+4. Apply migrations locally and start the Worker:
+
+```bash
+npx wrangler d1 migrations apply secret-santa-auth --local
+npm run worker:dev
+```
+
+5. In a second terminal, keep `VITE_API_BASE_URL=http://127.0.0.1:8787` in `.env.local` and run:
+
+```bash
+npm run dev
+```
+
+The app uses Firebase's hosted Authentication and Firestore APIs; a local D1 database does not emulate Firebase.
+
+## Security and operations
+
+- All privileged application operations are checked by the Worker. Do not trust a role sent from the browser.
+- Firestore rules keep profiles owner-scoped and deny browser access to private collections.
+- Firebase provider tokens are held encrypted in D1; browser sessions are opaque random tokens.
+- Keep `.env.local`, `.env.production`, `.dev.vars`, service-account JSON, private keys, and random Worker secrets out of Git.
+- Back up D1 and review Worker/Firebase quotas before a large event.
+- Do not expose the full draw result or export it to participants. Participants should only see their own recipient after publication.
+
+## Cost notes
+
+This codebase avoids Firebase Storage, Firebase Cloud Functions, and Cloudflare R2. Firebase Hosting, Firebase Authentication, Firestore, Cloudflare Workers, and D1 still have provider quotas and plan terms that can change. Review current limits for your own accounts; do not enable billing or paid features unless you explicitly decide to.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
