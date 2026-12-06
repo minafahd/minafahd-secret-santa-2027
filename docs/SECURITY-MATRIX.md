@@ -1,22 +1,32 @@
 # Security Matrix
 
-| Capability | Participant | Registration Admin | Circle Admin | Chat Moderator | Photo Admin | Super Admin |
-|---|---|---|---|---|---|---|
-| Read own profile | Yes | Scoped | Scoped | Scoped | Scoped | Yes |
-| Approve registrations | No | Yes | No | No | No | Yes |
-| Manage circles | No | No | Yes | No | No | Yes |
-| Read full draw | No | No | Pre-approval only if granted | No | No | Audited break-glass |
-| Read own outgoing assignment | Yes | No | No | No | No | Audited support only |
-| Moderate chat | No | No | No | Yes | No | Yes |
-| Moderate photos | Own permitted uploads | No | No | No | Yes | Yes |
-| Manage admin roles | No | No | No | No | No | Yes |
+The Worker is the security boundary. Frontend visibility alone is not an authorization control.
 
-## Enforcement
-- UI checks are not security controls.
-- Worker validates Firebase ID token on every protected request.
-- Worker reads current role/status from trusted server-side data.
-- Firestore client rules default-deny in Phase 1.
-- Never expose service account credentials or Admin SDK secrets to the browser.
-- Match records are server-only; no participant-readable mirror of the full draw.
-- Audit logs record actor, action, target, event, timestamp, and outcome.
-- Chat moderator access is disclosed to participants and audited.
+| Capability | Participant | Registration Admin | Circle Admin | Chat Moderator | Event Admin | Super Admin |
+|---|---|---|---|---|---|---|
+| Read own profile | Yes | Yes | Yes | Yes | Yes | Yes |
+| Review registrations | No | Yes | No | No | Yes | Yes |
+| Approve/reject/suspend participants | No | Yes | No | No | Yes | Yes |
+| Reset a participant password | No | Yes | No | No | Yes | Yes |
+| Delete participants (subject to draw protections) | No | Yes | No | No | Yes | Yes |
+| Manage circles and members | No | No | Yes | No | Yes | Yes |
+| Generate, preview, and swap draw | No | No | Yes | No | Yes | Yes |
+| Publish draw | No | No | Yes | No | Yes | Yes |
+| Read own outgoing assignment after publication | Yes | No | No | No | No | No |
+| Read/send in own published pair chat | Own pair only | No | No | No | Admin chat view | Admin chat view |
+| Read published participant chats | No | No | No | Yes | Yes | Yes |
+| Send a message as Santa | No | No | No | Yes | Yes | Yes |
+| Grant/revoke admin roles | No | No | No | No | No | Yes |
+
+## Important implementation notes
+
+- The first Super Admin is bootstrapped by the trusted owner with `scripts/bootstrap-super-admin.sh`; no public self-promotion endpoint exists.
+- Additional roles are granted from Admin Dashboard → Admin Management, by a Super Admin only.
+- Circle Admin, Event Admin, and Super Admin can access the admin draw preview. Treat this as highly sensitive data.
+- Participant result and chat APIs require a published circle. Participants only receive their own outgoing recipient.
+- Chat Moderators, Event Admins, and Super Admins can read published pair chats. The UI informs participants that authorized administrators may review the conversations.
+- Admin-assisted participant password reset generates a temporary password and invalidates app sessions. It requires the optional Firebase Admin service-account secret.
+- The Worker validates the opaque application session using D1 and refreshes the encrypted Firebase token bundle when needed. Firebase tokens are not returned to the browser.
+- Firestore rules restrict client profile access and deny access to other collections.
+- Admin role grants/revocations and participant status changes are written to their respective audit tables.
+- Never place service-account credentials, Firebase tokens, Cloudflare secrets, or passwords in browser code or Git.
