@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
   Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
-  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield
+  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2
 } from "lucide-react";
 import {
-  getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus,
+  getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus, deleteAdminParticipant,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
   getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage,
@@ -72,6 +72,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   const [loadingList, setLoadingList] = useState(true);
   const [workingUid, setWorkingUid] = useState("");
   const [adminError, setAdminError] = useState("");
+  const [adminNotice, setAdminNotice] = useState("");
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
@@ -80,6 +81,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
     let active = true;
     setLoadingList(true);
     setAdminError("");
+    setAdminNotice("");
     getAdminParticipants({ page, status: statusFilter, gender: genderFilter, search })
       .then(result => {
         if (!active) return;
@@ -106,6 +108,35 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
       setRefresh(value => value + 1);
     } catch (error) {
       setAdminError(error instanceof Error ? error.message : "تعذر تحديث حالة التسجيل.");
+    } finally {
+      setWorkingUid("");
+    }
+  }
+
+  async function removeParticipant(participant: AdminParticipant) {
+    const statusText = adminStatusLabels[participant.registrationStatus] || participant.registrationStatus;
+    if (!window.confirm(
+      "سيتم حذف حساب «" + participant.fullName + "» نهائيًا من المنصة. الحالة الحالية: " + statusText +
+      ". إذا كان عضوًا في قرعة غير منشورة، سيتم إلغاء توزيع الدائرة وإعادتها للمراجعة. هل تريد المتابعة؟"
+    )) return;
+    const confirmation = window.prompt("لتأكيد الحذف النهائي، اكتب كلمة «حذف».");
+    if (confirmation !== "حذف") return;
+
+    setWorkingUid(participant.uid);
+    setAdminError("");
+    setAdminNotice("");
+    try {
+      const result = await deleteAdminParticipant(participant.uid);
+      const circlesNote = result.resetCircles > 0
+        ? " وتمت إعادة " + result.resetCircles + " دائرة غير منشورة إلى مرحلة تجهيز القرعة."
+        : "";
+      const cleanupNote = result.firestoreProfileDeleted && result.authAccountDeleted
+        ? " وتم حذف ملفه وحساب المصادقة من Firebase."
+        : " تم حذف بياناته من سجلات المنصة وإيقاف دخوله، لكن تعذر تنظيف ملف Firestore أو حساب Firebase Authentication آليًا؛ قد يلزم حذفه يدويًا من Firebase Console.";
+      setAdminNotice("تم حذف المشارك «" + result.deletedParticipant.fullName + "»." + circlesNote + cleanupNote);
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : "تعذر حذف المشارك.");
     } finally {
       setWorkingUid("");
     }
@@ -172,6 +203,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         </form>
 
         {adminError && <div className="notice-error"><CircleAlert size={18}/>{adminError}</div>}
+        {adminNotice && <div className="notice-success"><CheckCircle2 size={18}/>{adminNotice}<button type="button" onClick={() => setAdminNotice("")} aria-label="إغلاق">×</button></div>}
 
         <div className="admin-table-header">
           <h2>قائمة المشاركين</h2>
@@ -197,6 +229,9 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
                       .map(status => <button key={status} className={"admin-action admin-action-" + status} type="button" disabled={workingUid === participant.uid} onClick={() => void changeStatus(participant, status)}>
                         {status === "approved" ? "موافقة" : status === "rejected" ? "رفض" : "إيقاف"}
                       </button>)}
+                    <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === participant.uid} onClick={() => void removeParticipant(participant)} title="حذف حساب المشارك">
+                      <Trash2 size={13}/> حذف
+                    </button>
                     {workingUid === participant.uid && <small>جاري الحفظ...</small>}
                   </div></td>
                 </tr>)}
