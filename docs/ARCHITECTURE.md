@@ -1,40 +1,51 @@
-# System Architecture – Secret Santa 2027
+# System Architecture
 
-## Approved stack
-- React + TypeScript + Tailwind CSS (Arabic RTL PWA)
-- Firebase Authentication (password credential provider; synthetic auth identifiers are generated and retained only on the server)
-- Cloud Firestore (event profile and application documents)
-- Cloudflare Workers (trusted API / business logic)
-- Cloudflare D1 (private username/phone uniqueness index, sessions, and rate-limit counters)
-- Firebase Hosting (static frontend hosting)
-- GitHub (source control and CI/CD)
+## Components
 
-## Strict no-billing policy
-The deployment uses Workers Free and D1 Free only. Do not attach a payment card, enable a paid plan, Firebase Storage, Firebase Cloud Functions, Cloudflare R2, or any other paid feature. If a later feature requires one, stop and ask the project owner.
+- **Frontend:** React + TypeScript + Vite + Tailwind CSS, Arabic RTL and mobile-friendly.
+- **Authentication:** Firebase Authentication Email/Password provider accessed through the Worker. Participants enter a username; the Worker resolves it to an internal synthetic email alias.
+- **Profile document:** Cloud Firestore stores the participant profile document at `profiles/{uid}`.
+- **Trusted backend:** Cloudflare Worker validates sessions and performs every privileged operation.
+- **Private database:** Cloudflare D1 stores the username/phone identity index, encrypted sessions, rate limits, admin roles, registration review, circles, assignments, audit records, and secret chat messages.
+- **Hosting:** Firebase Hosting serves the built frontend.
+- **CI:** GitHub Actions runs TypeScript checks, Worker syntax checks, and the Vite production build.
 
 ## Request flow
-1. Browser loads the React PWA from Firebase Hosting.
-2. Browser sends auth and protected application requests to the Cloudflare Worker over HTTPS.
-3. Worker resolves the submitted username through the private D1 identity registry.
-4. Worker talks to Firebase Authentication over the official Identity Toolkit REST API using a server-generated synthetic email alias. The alias, Firebase ID token, and refresh token are never returned to the browser.
-5. Worker stores a hash of a random opaque app session token and an AES-GCM encrypted Firebase token bundle in D1.
-6. Authenticated Firestore profile reads and writes use the Firebase ID token held only by the Worker.
-7. Firestore rules permit a participant to create and read only their own pending profile. All other collections remain deny-by-default until their feature-specific policies are implemented.
 
-## Username authentication
-Firebase Email/Password does not natively provide username/password login. The Worker creates a cryptographically random internal auth email alias at registration, stores the alias only in D1, and resolves usernames server-side for login. Passwords are sent over HTTPS to Firebase Authentication and are never stored by this application. The Worker never returns the synthetic email or Firebase tokens to the browser.
+1. Browser loads the static React app from Firebase Hosting.
+2. Browser sends login, registration, and protected requests to the configured Worker URL.
+3. The Worker resolves a participant username through the private D1 `identity_map`.
+4. The Worker uses Firebase Authentication's REST API with a synthetic email alias. Passwords are sent to Firebase over HTTPS and are not stored by this application.
+5. The Worker stores a hash of a random opaque application session token and an AES-GCM encrypted Firebase ID/refresh-token bundle in D1.
+6. Firestore profile reads/writes and all privileged data operations are handled by the Worker.
+7. The Worker derives roles from `admin_roles`; it never trusts a role value supplied by the browser.
 
-Phone ownership is not verified because OTP/SMS is prohibited. The phone number is therefore a contact field and uniqueness constraint, not proof of identity.
+## Data boundaries
 
-## D1 data
-- `identity_map`: unique normalized username, keyed phone hash, private Firebase auth alias, and account availability.
-- `app_sessions`: opaque session-token hash and encrypted Firebase token bundle.
-- `auth_attempts`: coarse per-IP/per-username login and registration rate limits.
+- Firestore browser rules permit a participant to create and read only their own constrained profile document. Profile listing, updating, deletion, all admin data, draw data, chats, and audit data are denied to browser clients.
+- D1 is bound to the Worker as `AUTH_DB`. It is not queried directly by the browser.
+- Complete draw assignments are private. A participant API response exposes only that participant's outgoing assignment after publication.
+- Each participant can belong to only one active circle in the event. Draw generation enforces a no-self-match permutation.
+- Participant chat access is restricted to the two participants in that assignment and is only enabled after the circle is published. Authorized chat admins have a separate read/send API.
 
-D1 is not the event database; Firestore remains the event data store. D1 is limited to identity lookup and session infrastructure.
+## Configuration
 
-## Media constraints
-No cloud image upload is enabled. Camera capture, frame composition, and collage preview can run locally with Canvas. Storage must be reviewed against the no-card requirement before uploads are enabled.
+Each deployment must set its own:
+- Firebase project ID and Web App configuration.
+- Cloudflare account, Worker name, D1 database name and UUID.
+- Worker `EVENT_ID`.
+- Allowed website origins in `APP_ORIGINS`.
+- Firebase Web API key, `INDEX_PEPPER`, and `SESSION_ENCRYPTION_KEY` as Worker secrets.
 
-## Secret draw boundary
-Complete matches are server-only. Participants must never read the `matches` collection. A Worker endpoint will return only the authenticated participant's outgoing assignment. No public query, notification, chat payload, or photo metadata may expose the incoming giver identity.
+The event ID in `wrangler.toml` must match the event ID condition in `firestore.rules`. Frontend API and Firebase Web App values are supplied using Vite environment variables.
+
+## Admin trust model
+
+- The first Super Admin is assigned by the trusted owner using `scripts/bootstrap-super-admin.sh` and remote D1.
+- Additional roles are assigned through the Admin Dashboard by a Super Admin.
+- There is no public self-promotion endpoint.
+- Role changes are recorded in `admin_role_audit`.
+
+## External services and cost boundaries
+
+The app does not initialize Firebase Storage, Firebase Cloud Functions, or Cloudflare R2. Hosting, Authentication, Firestore, Workers, and D1 quotas and terms are controlled by the providers and should be checked before each event.
