@@ -1,10 +1,7 @@
 -- Add a pre-publication phase for Secret Santa draws and pair-only chat.
 ALTER TABLE circles ADD COLUMN published_at INTEGER;
 
--- Preserve already completed circles as published if this migration is applied after an older deployment.
-UPDATE circles
-SET published_at = drawn_at
-WHERE status = 'drawn' AND drawn_at IS NOT NULL;
+-- Existing draws remain unpublished so the admin can review and amend them first.
 
 -- Add a role that can help with registrations, circles, and participant chat.
 CREATE TABLE admin_roles_new (
