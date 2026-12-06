@@ -1,0 +1,8 @@
+name = "secret-santa-2027-api"
+main = "worker/src/index.ts"
+compatibility_date = "2026-12-06"
+
+[vars]
+API_ALLOWED_ORIGIN = "http://localhost:5173"
+
+# Add secret values with wrangler secret put. Never commit service-account credentials.
