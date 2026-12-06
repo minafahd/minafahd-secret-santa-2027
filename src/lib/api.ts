@@ -212,7 +212,7 @@ export async function getAdminCircleAssignments(circleId: string): Promise<{
   assignments: AdminCircleAssignment[];
 }> {
   const params = new URLSearchParams({ circleId });
-  return request("/admin/circles/assignments?" + params.toString());
+  return request<{ ok: boolean; circle: { id: string; name: string; publishedAt: number | null }; assignments: AdminCircleAssignment[] }>("/admin/circles/assignments?" + params.toString());
 }
 
 export async function swapAdminCircleAssignments(circleId: string, giverA: string, giverB: string): Promise<{ ok: boolean }> {
