@@ -5,5 +5,10 @@ dist/
 .env
 .env.*
 !.env.example
+.dev.vars
+service-account*.json
+firebase-adminsdk*.json
+*-firebase-adminsdk-*.json
+*.pem
 .DS_Store
 *.log
