@@ -1,0 +1,8 @@
+{
+ "name":"Secret Santa 2027 - St. Mina Church",
+ "short_name":"Secret Santa 2027",
+ "description":"منصة Secret Santa 2027 - كنيسة مارمينا بشبين الكوم",
+ "lang":"ar","dir":"rtl","start_url":"/","scope":"/","display":"standalone",
+ "background_color":"#f6f3eb","theme_color":"#101c32",
+ "icons":[{"src":"/icons/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]
+}
