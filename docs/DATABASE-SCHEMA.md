@@ -50,6 +50,7 @@ The canonical migrations directory is the repository-root `migrations/` folder c
 - `0003_circles_and_draw.sql`
 - `0004_publish_draw_chat_admin.sql`
 - `0005_single_circle_and_delete.sql`
+- `0006_admin_roles_index.sql`
 
 Apply with:
 
