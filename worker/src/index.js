@@ -259,6 +259,223 @@ async function deleteAdminParticipant(req, env, session) {
   });
 }
 
+
+let googleServiceTokenCache = null;
+
+function base64UrlJson(value) {
+  return b64(new TextEncoder().encode(JSON.stringify(value)));
+}
+
+async function getFirebaseAdminAccessToken(env) {
+  if (googleServiceTokenCache && googleServiceTokenCache.expiresAt > Date.now() + 60000) {
+    return googleServiceTokenCache.token;
+  }
+  if (!env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    throw new Error("FIREBASE_ADMIN_CREDENTIALS_NOT_CONFIGURED");
+  }
+  let serviceAccount;
+  try {
+    serviceAccount = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  } catch {
+    throw new Error("FIREBASE_ADMIN_CREDENTIALS_INVALID");
+  }
+  if (!serviceAccount.client_email || !serviceAccount.private_key ||
+      serviceAccount.project_id !== env.FIREBASE_PROJECT_ID) {
+    throw new Error("FIREBASE_ADMIN_CREDENTIALS_INVALID");
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = base64UrlJson({ alg: "RS256", typ: "JWT" }) + "." +
+    base64UrlJson({
+      iss: serviceAccount.client_email,
+      scope: "https://www.googleapis.com/auth/identitytoolkit",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: now,
+      exp: now + 3600
+    });
+  const pem = serviceAccount.private_key
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(pem);
+  const keyBytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    keyBytes,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(unsigned)
+  );
+  const assertion = unsigned + "." + b64(new Uint8Array(signature));
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion
+    })
+  });
+  const tokenBody = await response.json().catch(() => ({}));
+  if (!response.ok || !tokenBody.access_token) {
+    throw new Error("FIREBASE_ADMIN_TOKEN_EXCHANGE_FAILED");
+  }
+  googleServiceTokenCache = {
+    token: tokenBody.access_token,
+    expiresAt: Date.now() + Number(tokenBody.expires_in || 3600) * 1000
+  };
+  return googleServiceTokenCache.token;
+}
+
+async function setFirebasePasswordAsAdmin(env, uid, password) {
+  const accessToken = await getFirebaseAdminAccessToken(env);
+  const response = await fetch(
+    "https://identitytoolkit.googleapis.com/v1/projects/" +
+      encodeURIComponent(env.FIREBASE_PROJECT_ID) + "/accounts:update",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + accessToken
+      },
+      body: JSON.stringify({ localId: uid, password })
+    }
+  );
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.localId !== uid) {
+    const code = result?.error?.status || result?.error?.message || "FIREBASE_PASSWORD_UPDATE_FAILED";
+    throw new Error(String(code).slice(0, 120));
+  }
+}
+
+function generateTemporaryPassword(length = 18) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
+  const random = crypto.getRandomValues(new Uint8Array(length));
+  return Array.from(random, value => alphabet[value % alphabet.length]).join("");
+}
+
+async function resetParticipantPassword(req, env, session) {
+  const actorRole = await roleFor(env, session.uid);
+  if (!["super_admin", "registration_admin", "event_admin"].includes(actorRole)) {
+    return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية إعادة تعيين كلمات مرور المشاركين." }, 403);
+  }
+  const body = await req.json();
+  const uid = typeof body.uid === "string" ? body.uid.trim() : "";
+  if (!uid || uid.length > 128 || uid === session.uid) {
+    return reply({ error: "INVALID_INPUT", message: "اختر حساب مشارك صحيحًا. لا يمكن إعادة تعيين كلمة مرور حسابك من هذه الشاشة." }, 400);
+  }
+  const target = await env.AUTH_DB.prepare(
+    "SELECT p.uid,p.username,p.full_name AS fullName FROM participant_profiles p JOIN identity_map i ON i.uid=p.uid AND i.registration_state='active' WHERE p.uid=? AND p.event_id=?"
+  ).bind(uid, EVENT_ID).first();
+  if (!target) return reply({ error: "PARTICIPANT_NOT_FOUND", message: "لم يتم العثور على حساب نشط لهذا المشارك." }, 404);
+  const targetRole = await roleFor(env, uid);
+  if (targetRole === "super_admin") {
+    return reply({ error: "PROTECTED_ACCOUNT", message: "لا يمكن إعادة تعيين كلمة مرور الأدمن الرئيسي من لوحة المشاركين." }, 409);
+  }
+
+  const temporaryPassword = generateTemporaryPassword();
+  try {
+    await setFirebasePasswordAsAdmin(env, uid, temporaryPassword);
+  } catch (error) {
+    const code = String(error);
+    console.error("participant_password_reset_failed", code);
+    if (code.includes("FIREBASE_ADMIN_CREDENTIALS_NOT_CONFIGURED")) {
+      return reply({ error: "PASSWORD_RESET_NOT_CONFIGURED", message: "ميزة إعادة تعيين كلمة المرور تحتاج إعداد صلاحية Firebase Admin للـ Worker أولاً." }, 503);
+    }
+    if (code.includes("FIREBASE_ADMIN_CREDENTIALS_INVALID")) {
+      return reply({ error: "PASSWORD_RESET_CONFIG_INVALID", message: "إعداد Firebase Admin غير صحيح. راجع إعدادات Worker Secrets." }, 503);
+    }
+    return reply({ error: "PASSWORD_RESET_FAILED", message: "تعذر تحديث كلمة المرور في Firebase. راجع صلاحيات حساب الخدمة وحاول مرة أخرى." }, 502);
+  }
+
+  // Password resets sign out every device from this application.
+  await env.AUTH_DB.prepare("DELETE FROM app_sessions WHERE uid=?").bind(uid).run();
+  return reply({
+    ok: true,
+    participant: { uid: target.uid, username: target.username, fullName: target.fullName },
+    temporaryPassword
+  });
+}
+
+async function changeOwnPassword(req, env, session) {
+  const body = await req.json();
+  const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
+  const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
+  if (currentPassword.length < 1 || newPassword.length < 10 || newPassword.length > 128) {
+    return reply({ error: "INVALID_PASSWORD", message: "كلمة المرور الجديدة يجب أن تكون من 10 إلى 128 حرفًا." }, 400);
+  }
+  if (currentPassword === newPassword) {
+    return reply({ error: "SAME_PASSWORD", message: "اختر كلمة مرور مختلفة عن الحالية." }, 400);
+  }
+
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  if (await limit(env, "password-change:" + session.uid, ip)) {
+    return reply({ error: "RATE_LIMITED", message: "محاولات كثيرة. حاول مرة أخرى بعد 15 دقيقة." }, 429);
+  }
+  const identity = await env.AUTH_DB.prepare(
+    "SELECT auth_email FROM identity_map WHERE uid=? AND registration_state='active'"
+  ).bind(session.uid).first();
+  if (!identity?.auth_email) {
+    return reply({ error: "ACCOUNT_NOT_FOUND", message: "تعذر العثور على حسابك النشط." }, 404);
+  }
+
+  let verified;
+  try {
+    verified = await firebase(env, "signInWithPassword", {
+      email: identity.auth_email,
+      password: currentPassword
+    });
+  } catch {
+    return reply({ error: "CURRENT_PASSWORD_INCORRECT", message: "كلمة المرور الحالية غير صحيحة." }, 401);
+  }
+  if (verified.localId !== session.uid) {
+    return reply({ error: "CURRENT_PASSWORD_INCORRECT", message: "تعذر التحقق من كلمة المرور الحالية." }, 401);
+  }
+
+  let updated;
+  try {
+    updated = await firebase(env, "update", {
+      idToken: verified.idToken,
+      password: newPassword
+    });
+  } catch (error) {
+    const code = String(error);
+    if (code.includes("WEAK_PASSWORD")) {
+      return reply({ error: "WEAK_PASSWORD", message: "كلمة المرور الجديدة ضعيفة. استخدم 10 أحرف على الأقل." }, 400);
+    }
+    if (code.includes("CREDENTIAL_TOO_OLD_LOGIN_AGAIN") || code.includes("INVALID_ID_TOKEN")) {
+      return reply({ error: "REAUTHENTICATION_REQUIRED", message: "تعذر تأكيد تسجيل الدخول. اخرج من الحساب ثم ادخل مرة أخرى وحاول." }, 401);
+    }
+    return reply({ error: "PASSWORD_UPDATE_FAILED", message: "تعذر تغيير كلمة المرور في Firebase. حاول مرة أخرى." }, 502);
+  }
+  if (updated.localId !== session.uid || !updated.idToken || !updated.refreshToken) {
+    return reply({ error: "PASSWORD_UPDATE_FAILED", message: "لم يؤكد Firebase اكتمال تغيير كلمة المرور." }, 502);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const encryptedAuth = await seal(env, {
+    idToken: updated.idToken,
+    refreshToken: updated.refreshToken,
+    exp: Date.now() + Number(updated.expiresIn || 3600) * 1000
+  });
+  const result = await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare("DELETE FROM app_sessions WHERE uid=? AND token_hash<>?").bind(session.uid, session.hash),
+    env.AUTH_DB.prepare("UPDATE app_sessions SET encrypted_auth=?,expires_at=? WHERE uid=? AND token_hash=?")
+      .bind(encryptedAuth, now + SESSION_TTL, session.uid, session.hash)
+  ]);
+  const updatedSession = Number(result?.[1]?.meta?.changes || 0) === 1;
+  return reply({
+    ok: true,
+    currentSessionPreserved: updatedSession,
+    message: updatedSession
+      ? "تم تغيير كلمة المرور وإغلاق الجلسات الأخرى."
+      : "تم تغيير كلمة المرور. سجل الدخول مرة أخرى بكلمة المرور الجديدة."
+  });
+}
+
 async function changeParticipantStatus(req, env, session) {
   const role = await roleFor(env, session.uid);
   if (!["super_admin", "registration_admin", "event_admin"].includes(role)) {
@@ -921,7 +1138,8 @@ async function getSession(req,env){const h=req.headers.get("Authorization")||"";
 async function limit(env,key,ip){const k=await mac(env,key+":"+ip),n=Math.floor(Date.now()/1000),edge=n-900;await env.AUTH_DB.prepare("INSERT INTO auth_attempts(attempt_key,window_started_at,attempts) VALUES(?,?,1) ON CONFLICT(attempt_key) DO UPDATE SET attempts=CASE WHEN auth_attempts.window_started_at<? THEN 1 ELSE auth_attempts.attempts+1 END,window_started_at=CASE WHEN auth_attempts.window_started_at<? THEN excluded.window_started_at ELSE auth_attempts.window_started_at END").bind(k,n,edge,edge).run();const r=await env.AUTH_DB.prepare("SELECT attempts FROM auth_attempts WHERE attempt_key=?").bind(k).first();return Number(r?.attempts||0)>10;}
 async function register(req,env){const b=await req.json(),u=username(b.username),p=phone(b.phone),name=typeof b.fullName==="string"?b.fullName.trim():"",pw=typeof b.password==="string"?b.password:"",wish=typeof b.initialWishlist==="string"?b.initialWishlist.trim():"";if(!u)return reply({error:"INVALID_USERNAME",message:"اسم المستخدم من 3 إلى 24 حرفاً إنجليزياً أو رقماً، ويمكن استخدام . _ -."},400);if(pw.length<10||pw.length>128)return reply({error:"INVALID_PASSWORD",message:"كلمة المرور يجب ألا تقل عن 10 أحرف."},400);if(name.length<2||name.length>100)return reply({error:"INVALID_NAME",message:"اكتب الاسم بالكامل."},400);if(!p)return reply({error:"INVALID_PHONE",message:"أدخل رقم موبايل مصري صحيحاً."},400);if(!adult(b.birthDate))return reply({error:"AGE_RESTRICTION",message:"التسجيل متاح لمن بلغوا 18 سنة فقط."},400);if(!["male","female"].includes(b.gender))return reply({error:"INVALID_GENDER",message:"اختر النوع."},400);if(wish.length<3||wish.length>2000)return reply({error:"INVALID_WISHLIST",message:"اكتب قائمة أمنيات مختصرة."},400);if(b.consentAccepted!==true)return reply({error:"CONSENT_REQUIRED",message:"يجب الموافقة على الشروط وسياسة الخصوصية."},400);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"register",ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const ph=await mac(env,p),dup=await env.AUTH_DB.prepare("SELECT uid FROM identity_map WHERE username_normalized=? OR phone_hash=?").bind(u,ph).first();if(dup)return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);const alias="ss_"+b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[-_]/g,""),email=alias+"@"+env.FIREBASE_PROJECT_ID+".firebaseapp.com";let a;try{a=await firebase(env,"signUp",{email,password:pw});}catch(e){const m=String(e),msg=m.includes("WEAK_PASSWORD")?"كلمة المرور ضعيفة.":m.includes("OPERATION_NOT_ALLOWED")?"مزود المصادقة غير مفعل في Firebase.":"تعذر إنشاء الحساب. حاول مرة أخرى.";return reply({error:"REGISTRATION_FAILED",message:msg},400);}const now=Math.floor(Date.now()/1000);try{await env.AUTH_DB.prepare("INSERT INTO identity_map(uid,username_normalized,phone_hash,auth_email,registration_state,created_at,updated_at) VALUES(?,?,?,?, 'active',?,?)").bind(a.localId,u,ph,email,now,now).run();}catch{await delAuth(env,a.idToken);return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);}const createdAt=new Date().toISOString(),profile={uid:a.localId,eventId:EVENT_ID,username:u,fullName:name,phone:p,birthDate:b.birthDate,gender:b.gender,registrationStatus:"pending",initialWishlist:wish,policyVersion:POLICY,createdAt};if(!await writeProfile(env,a.idToken,profile)){await env.AUTH_DB.prepare("DELETE FROM identity_map WHERE uid=?").bind(a.localId).run();await delAuth(env,a.idToken);return reply({error:"PROFILE_CREATE_FAILED",message:"تعذر حفظ البيانات. لم يكتمل التسجيل."},503);}const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,a.localId,a),profile:indexedProfile});}
 async function login(req,env){const b=await req.json(),u=username(b.username),pw=typeof b.password==="string"?b.password:"";if(!u||!pw)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"login:"+u,ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const row=await env.AUTH_DB.prepare("SELECT uid,auth_email FROM identity_map WHERE username_normalized=? AND registration_state='active'").bind(u).first();if(!row)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);let a;try{a=await firebase(env,"signInWithPassword",{email:row.auth_email,password:pw});}catch{return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);}if(a.localId!==row.uid)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const profile=await readProfile(env,a.idToken,row.uid);if(!profile)return reply({error:"PROFILE_NOT_FOUND",message:"الحساب يحتاج إلى مراجعة الإدارة."},403);const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,row.uid,a),profile:indexedProfile});}
-export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/roles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoles(env,s));}
+export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));
+      if(path==="/auth/password"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeOwnPassword(req,env,s));}if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/roles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoles(env,s));}
       if(path==="/admin/roles/users"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoleUsers(req,env,s));}
       if(path==="/admin/roles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeAdminRole(req,env,s));}
       if(path==="/admin/access"&&req.method==="GET"){
@@ -934,6 +1152,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}
       if(path==="/admin/participants/delete"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await deleteAdminParticipant(req,env,s));}
+      if(path==="/admin/participants/reset-password"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await resetParticipantPassword(req,env,s));}
       if(path==="/admin/circles/eligible"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listCircleEligibleParticipants(req,env,s));}
       if(path==="/admin/circles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircles(env,s));}
       if(path==="/admin/circles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminCircle(req,env,s));}
