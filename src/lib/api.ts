@@ -212,6 +212,28 @@ export async function updateParticipantStatus(
   });
 }
 
+export async function resetAdminParticipantPassword(uid: string): Promise<{
+  ok: boolean;
+  participant: { uid: string; username: string; fullName: string };
+  temporaryPassword: string;
+}> {
+  return request("/admin/participants/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ uid })
+  });
+}
+
+export async function changeOwnPassword(currentPassword: string, newPassword: string): Promise<{
+  ok: boolean;
+  currentSessionPreserved: boolean;
+  message: string;
+}> {
+  return request("/auth/password", {
+    method: "POST",
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
+}
+
 export async function deleteAdminParticipant(uid: string): Promise<{
   ok: boolean;
   deletedParticipant: { uid: string; username: string; fullName: string; previousStatus: AdminParticipantStatus };
