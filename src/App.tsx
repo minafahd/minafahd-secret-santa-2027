@@ -75,6 +75,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   const [workingUid, setWorkingUid] = useState("");
   const [adminError, setAdminError] = useState("");
   const [adminNotice, setAdminNotice] = useState("");
+  const [resetPasswordDetails, setResetPasswordDetails] = useState<{ fullName: string; password: string } | null>(null);
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
@@ -125,11 +126,10 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
     setAdminNotice("");
     try {
       const result = await resetAdminParticipantPassword(participant.uid);
-      window.prompt(
-        "تم تعيين كلمة مرور مؤقتة للمشترك «" + result.participant.fullName +
-        "». انسخها من الحقل وشاركها معه بشكل خاص. لن تظهر مرة أخرى، ويستطيع تغييرها بنفسه بعد تسجيل الدخول.",
-        result.temporaryPassword
-      );
+      setResetPasswordDetails({
+        fullName: result.participant.fullName,
+        password: result.temporaryPassword
+      });
       setAdminNotice("تم تعيين كلمة مرور مؤقتة لـ «" + result.participant.fullName + "» وإغلاق جلساته السابقة.");
     } catch (error) {
       setAdminError(error instanceof Error ? error.message : "تعذر إعادة تعيين كلمة المرور.");
@@ -185,6 +185,30 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         </div>
         <button className="secondary-button" type="button" onClick={onBack}>العودة لحسابي</button>
       </div>
+
+      {resetPasswordDetails && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="reset-password-title">
+        <div className="auth-card w-full max-w-md">
+          <div className="auth-heading">
+            <div className="feature-icon"><KeyRound size={22}/></div>
+            <h2 id="reset-password-title">كلمة المرور المؤقتة</h2>
+            <p>تم تعيين كلمة مرور جديدة لـ {resetPasswordDetails.fullName}. انسخها وشاركها معه بشكل خاص.</p>
+          </div>
+          <input className="form-input text-center font-bold tracking-wider" dir="ltr" value={resetPasswordDetails.password} readOnly onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}/>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <button className="secondary-button" type="button" onClick={() => setResetPasswordDetails(null)}>إغلاق</button>
+            <button className="primary-button" type="button" onClick={() => {
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(resetPasswordDetails.password)
+                  .then(() => setAdminNotice("تم نسخ كلمة المرور المؤقتة. أرسلها للمشترك بشكل خاص."))
+                  .catch(() => setAdminNotice("حدد كلمة المرور من الحقل وانسخها يدويًا."));
+              } else {
+                setAdminNotice("حدد كلمة المرور من الحقل وانسخها يدويًا.");
+              }
+            }}>نسخ كلمة المرور</button>
+          </div>
+          <p className="circle-helper mt-3">لن تُعرض كلمة المرور مرة أخرى بعد إغلاق هذه النافذة. يستطيع المشترك تغييرها بعد تسجيل الدخول.</p>
+        </div>
+      </div>}
 
       <div className="admin-tabs">
         {canSeeParticipants && <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>المشاركون والتسجيلات</button>}
