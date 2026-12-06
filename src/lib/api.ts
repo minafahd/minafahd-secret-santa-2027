@@ -39,6 +39,26 @@ export type AdminParticipantSummary = {
   suspended: number;
 };
 
+export type AdminCircleMember = { uid: string; username: string; fullName: string };
+export type AdminCircle = {
+  id: string;
+  name: string;
+  gender: "male" | "female";
+  isTest: boolean;
+  status: "open" | "drawing" | "drawn" | "cancelled";
+  createdAt: number;
+  drawnAt: number | null;
+  memberCount: number;
+  members: AdminCircleMember[];
+};
+export type MySecretAssignment = {
+  circleId: string;
+  circleName: string;
+  isTest: boolean;
+  drawnAt: number;
+  recipient: { fullName: string; initialWishlist: string };
+};
+
 type AuthResponse = { ok: boolean; sessionToken: string; profile: ParticipantProfile };
 type ApiError = { message?: string; error?: string };
 
@@ -104,6 +124,7 @@ export async function getAdminParticipants(filters: {
   status: "all" | AdminParticipantStatus;
   gender: "all" | "male" | "female";
   search: string;
+  limit?: number;
 }): Promise<{
   ok: boolean;
   items: AdminParticipant[];
@@ -114,7 +135,7 @@ export async function getAdminParticipants(filters: {
 }> {
   const params = new URLSearchParams({
     page: String(filters.page),
-    limit: "20",
+    limit: String(filters.limit || 20),
     status: filters.status,
     gender: filters.gender,
     search: filters.search
@@ -131,6 +152,47 @@ export async function updateParticipantStatus(
     method: "POST",
     body: JSON.stringify({ uid, status, reason })
   });
+}
+
+
+export async function getAdminCircles(): Promise<{ ok: boolean; circles: AdminCircle[] }> {
+  return request<{ ok: boolean; circles: AdminCircle[] }>("/admin/circles");
+}
+
+export async function createAdminCircle(data: {
+  name: string;
+  gender: "male" | "female";
+  isTest: boolean;
+}): Promise<{ ok: boolean; circle: AdminCircle }> {
+  return request<{ ok: boolean; circle: AdminCircle }>("/admin/circles", {
+    method: "POST",
+    body: JSON.stringify(data)
+  });
+}
+
+export async function changeAdminCircleMember(
+  circleId: string,
+  uid: string,
+  action: "add" | "remove"
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/admin/circles/members", {
+    method: "POST",
+    body: JSON.stringify({ circleId, uid, action })
+  });
+}
+
+export async function drawAdminCircle(circleId: string): Promise<{
+  ok: boolean;
+  circle: { id: string; name: string; status: "drawn"; participantCount: number; isTest: boolean };
+}> {
+  return request("/admin/circles/draw", {
+    method: "POST",
+    body: JSON.stringify({ circleId })
+  });
+}
+
+export async function getMySecretAssignments(): Promise<{ ok: boolean; assignments: MySecretAssignment[] }> {
+  return request("/matches/me");
 }
 
 export async function logoutParticipant(): Promise<void> {
