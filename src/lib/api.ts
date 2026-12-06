@@ -119,7 +119,7 @@ export async function getAdminParticipants(filters: {
     gender: filters.gender,
     search: filters.search
   });
-  return request("/admin/participants?" + params.toString());
+  return request<{ ok: boolean; items: AdminParticipant[]; total: number; page: number; pageSize: number; summary: AdminParticipantSummary }>("/admin/participants?" + params.toString());
 }
 
 export async function updateParticipantStatus(
@@ -127,7 +127,7 @@ export async function updateParticipantStatus(
   status: AdminParticipantStatus,
   reason: string
 ): Promise<{ ok: boolean; participant: AdminParticipant }> {
-  return request("/admin/participants/status", {
+  return request<{ ok: boolean; participant: AdminParticipant }>("/admin/participants/status", {
     method: "POST",
     body: JSON.stringify({ uid, status, reason })
   });
