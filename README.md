@@ -1,9 +1,49 @@
 # Secret Santa 2027
 
-Phase 1 foundation for St. Mina Church – Shebin El Kom.
+Arabic RTL PWA foundation for St. Mina Church – Shebin El Kom.
 
-Stack: React, TypeScript, Tailwind CSS, Firebase Authentication, Cloud Firestore, Cloudflare Workers, Firebase Hosting, GitHub.
+## Technology
+React, TypeScript, Tailwind CSS, Firebase Authentication, Cloud Firestore, Cloudflare Workers, Firebase Hosting, GitHub.
 
-Strict policy: no payment card, no paid plan, no Firebase Storage, no Firebase Cloud Functions, and no Cloudflare R2.
+## Strict no-billing policy
+Do not attach a payment card, enable a paid plan, Firebase Storage, Firebase Cloud Functions, or Cloudflare R2. Stop and ask the project owner if any future step requires billing.
 
-See the Phase 1 ZIP attached in the ChatGPT conversation for the complete scaffold and documentation. The repository is being populated with the approved source files.
+## Requirements
+- Node.js 20+
+- npm
+- Firebase CLI for Hosting and Firestore Rules
+- Wrangler CLI (included in dev dependencies)
+
+## Local frontend
+1. Copy `.env.example` to `.env.local`.
+2. Add Firebase Web App client configuration to `.env.local`. These client values are not service-account credentials.
+3. Run `npm install`.
+4. Run `npm run dev`.
+5. Run `npm run build`.
+
+Registration and login are intentionally disabled until the secure username-auth flow is implemented and tested.
+
+## Cloudflare Worker
+1. Set `API_ALLOWED_ORIGIN` in `wrangler.toml` to the exact website origin.
+2. Run `npm run worker:dev`.
+3. Test `GET /health`.
+4. Deploy only after confirming the Workers Free plan and no payment method requirement.
+
+## Firebase
+1. Create a Firebase project on Spark.
+2. Register a Web App and copy its public client configuration to `.env.local`.
+3. Create Firestore in Native mode.
+4. Deploy the current deny-all rules: `firebase deploy --only firestore:rules`.
+5. Build and deploy Hosting: `npm run build` then `firebase deploy --only hosting`.
+
+Do not enable Firebase Storage or Firebase Cloud Functions under the strict no-card policy.
+
+## Security status
+Firestore rules deny all client reads/writes in Phase 1. No service-account key is included. Do not loosen rules merely to make the UI work. Implement and test narrow policies feature by feature.
+
+## Phase 1 limitations
+- No registration/login yet.
+- No cloud image uploads.
+- No complete admin dashboard.
+- No draw/chat APIs.
+- PWA shell is present; production installation and offline behavior need device testing.
