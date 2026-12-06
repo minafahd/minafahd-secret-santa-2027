@@ -1,5 +1,6 @@
 name = "secret-santa-2027-api"
 main = "worker/src/index.js"
+account_id = "272bd641d286f19d77d0b7df4e5c7f3a"
 compatibility_date = "2026-12-06"
 
 [vars]
