@@ -3,6 +3,14 @@ main = "worker/src/index.ts"
 compatibility_date = "2026-12-06"
 
 [vars]
-API_ALLOWED_ORIGIN = "http://localhost:5173"
+FIREBASE_API_KEY = "AIzaSyAKwDDY8goqv_ueIjCmtTum5f4mf10FZmU"
+FIREBASE_PROJECT_ID = "secret-santa-2027-badf8"
+APP_ORIGINS = "https://secret-santa-2027-badf8.web.app,https://secret-santa-2027-badf8.firebaseapp.com"
 
-# Add secret values with wrangler secret put. Never commit service-account credentials.
+[[d1_databases]]
+binding = "AUTH_DB"
+database_name = "secret-santa-2027-auth"
+database_id = "c3e8a1c4-a3dd-4c69-824c-42c9354a5c81"
+
+# SESSION_ENCRYPTION_KEY and INDEX_PEPPER must be added as Worker secrets.
+# Never put their values, Firebase service-account JSON, or admin tokens in Git.
