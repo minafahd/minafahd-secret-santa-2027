@@ -3,10 +3,10 @@
 Arabic RTL PWA foundation for St. Mina Church – Shebin El Kom.
 
 ## Technology
-React, TypeScript, Tailwind CSS, Firebase Authentication, Cloud Firestore, Cloudflare Workers, Firebase Hosting, GitHub.
+React, TypeScript, Tailwind CSS, Firebase Authentication, Cloud Firestore, Cloudflare Workers + D1, Firebase Hosting, GitHub.
 
 ## Strict no-billing policy
-Do not attach a payment card, enable a paid plan, Firebase Storage, Firebase Cloud Functions, or Cloudflare R2. Stop and ask the project owner if any future step requires billing.
+Do not attach a payment card or enable a paid plan, Firebase Storage, Firebase Cloud Functions, or Cloudflare R2. Workers Free and D1 Free are used only within their included quotas. Stop and ask the project owner if any future step requires billing.
 
 ## Requirements
 - Node.js 20+
@@ -21,7 +21,7 @@ Do not attach a payment card, enable a paid plan, Firebase Storage, Firebase Clo
 4. Run `npm run dev`.
 5. Run `npm run build`.
 
-Registration and login are intentionally disabled until the secure username-auth flow is implemented and tested.
+Username registration and login are being implemented through the Cloudflare Worker. The Worker keeps Firebase synthetic auth aliases and provider tokens server-side; the browser receives only an opaque application session token.
 
 ## Cloudflare Worker
 1. Set `API_ALLOWED_ORIGIN` in `wrangler.toml` to the exact website origin.
