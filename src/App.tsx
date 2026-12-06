@@ -1,13 +1,13 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
   Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
-  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2, GripVertical
+  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2, GripVertical, KeyRound
 } from "lucide-react";
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus, deleteAdminParticipant,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
   getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
-  getMyChatThreads, getChatMessages, sendChatMessage,
+  getMyChatThreads, getChatMessages, sendChatMessage, resetAdminParticipantPassword, changeOwnPassword,
   getAdminChatThreads, getAdminChatMessages, sendAdminChatMessage,
   type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
   type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
@@ -110,6 +110,29 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
       setRefresh(value => value + 1);
     } catch (error) {
       setAdminError(error instanceof Error ? error.message : "تعذر تحديث حالة التسجيل.");
+    } finally {
+      setWorkingUid("");
+    }
+  }
+
+  async function resetParticipantPassword(participant: AdminParticipant) {
+    if (!window.confirm(
+      "سيتم إنشاء كلمة مرور مؤقتة جديدة لحساب «" + participant.fullName +
+      "»، وستُغلق كل جلسات دخوله الحالية. تأكد أنك ستوصل كلمة المرور للمشترك بشكل خاص. هل تريد المتابعة؟"
+    )) return;
+    setWorkingUid(participant.uid);
+    setAdminError("");
+    setAdminNotice("");
+    try {
+      const result = await resetAdminParticipantPassword(participant.uid);
+      window.alert(
+        "تم تعيين كلمة مرور مؤقتة للمشترك: " + result.participant.fullName +
+        "\n\nكلمة المرور المؤقتة:\n" + result.temporaryPassword +
+        "\n\nانسخها وشاركها معه بشكل خاص. لن تظهر مرة أخرى، ويستطيع تغييرها بنفسه بعد تسجيل الدخول."
+      );
+      setAdminNotice("تم تعيين كلمة مرور مؤقتة لـ «" + result.participant.fullName + "» وإغلاق جلساته السابقة.");
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : "تعذر إعادة تعيين كلمة المرور.");
     } finally {
       setWorkingUid("");
     }
@@ -232,6 +255,9 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
                       .map(status => <button key={status} className={"admin-action admin-action-" + status} type="button" disabled={workingUid === participant.uid} onClick={() => void changeStatus(participant, status)}>
                         {status === "approved" ? "موافقة" : status === "rejected" ? "رفض" : "إيقاف"}
                       </button>)}
+                    <button className="admin-action admin-action-approved" type="button" disabled={workingUid === participant.uid} onClick={() => void resetParticipantPassword(participant)} title="إعادة تعيين كلمة المرور">
+                      <KeyRound size={13}/> كلمة مرور جديدة
+                    </button>
                     <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === participant.uid} onClick={() => void removeParticipant(participant)} title="حذف حساب المشارك">
                       <Trash2 size={13}/> حذف
                     </button>
@@ -868,6 +894,65 @@ function SecretChat() {
   </section>;
 }
 
+
+function PasswordChangeDialog({ onClose }: { onClose: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setSuccess("");
+    if (newPassword.length < 10) {
+      setError("كلمة المرور الجديدة يجب ألا تقل عن 10 أحرف.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("تأكيد كلمة المرور غير مطابق.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const result = await changeOwnPassword(currentPassword, newPassword);
+      setSuccess(result.message || "تم تغيير كلمة المرور بنجاح.");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر تغيير كلمة المرور.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="password-dialog-title">
+    <div className="auth-card w-full max-w-md">
+      <div className="auth-heading">
+        <div className="feature-icon"><KeyRound size={22}/></div>
+        <h2 id="password-dialog-title">تغيير كلمة المرور</h2>
+        <p>أدخل كلمة المرور الحالية، ثم اختر كلمة مرور جديدة لا تقل عن 10 أحرف.</p>
+      </div>
+      {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+      {success && <div className="notice-success"><CheckCircle2 size={18}/>{success}</div>}
+      <form onSubmit={submit} className="grid gap-4">
+        <Field label="كلمة المرور الحالية" type="password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} autoComplete="current-password" required minLength={1} dir="ltr"/>
+        <Field label="كلمة المرور الجديدة" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" required minLength={10} maxLength={128} dir="ltr"/>
+        <Field label="تأكيد كلمة المرور الجديدة" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password" required minLength={10} maxLength={128} dir="ltr"/>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button className="secondary-button" type="button" onClick={onClose}>إغلاق</button>
+          <button className="primary-button" type="submit" disabled={loading || !currentPassword || newPassword.length < 10 || !confirmPassword}>
+            {loading ? "جاري التغيير..." : "حفظ كلمة المرور"}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>;
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const [profile, setProfile] = useState<ParticipantProfile | null>(null);
@@ -875,6 +960,7 @@ function App() {
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
 
   const [login, setLogin] = useState({ username: "", password: "" });
   const [registration, setRegistration] = useState({
@@ -973,6 +1059,7 @@ function App() {
       <div className="flex items-center gap-2">
         {profile ? <>
           <span className="hidden text-sm font-semibold text-slate-600 sm:inline">أهلاً، {profile.fullName}</span>
+          <button className="secondary-button" onClick={() => setPasswordDialogOpen(true)} type="button"><KeyRound size={16}/> تغيير كلمة المرور</button>
           {isAdminRole(profile.role) && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
           <button className="secondary-button" onClick={handleLogout} disabled={loading} type="button"><LogOut size={16} /> خروج</button>
         </> : <>
@@ -981,6 +1068,8 @@ function App() {
         </>}
       </div>
     </header>
+
+    {passwordDialogOpen && <PasswordChangeDialog onClose={() => setPasswordDialogOpen(false)}/>}
 
     {notice && <div className="mx-auto max-w-6xl px-5"><div className="notice-success"><CheckCircle2 size={18} />{notice}<button onClick={() => setNotice("")} type="button" aria-label="إغلاق">×</button></div></div>}
     {error && <div className="mx-auto max-w-6xl px-5"><div className="notice-error"><CircleAlert size={18} />{error}<button onClick={() => setError("")} type="button" aria-label="إغلاق">×</button></div></div>}
