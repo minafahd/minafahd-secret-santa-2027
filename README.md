@@ -33,7 +33,7 @@ Username registration and login are being implemented through the Cloudflare Wor
 1. Create a Firebase project on Spark.
 2. Register a Web App. The public client configuration for this app is already recorded in `src/lib/firebase.ts`.
 3. Create Firestore in Native mode.
-4. Deploy the current deny-all rules: `firebase deploy --only firestore:rules`.
+4. Pull the latest repository rules and deploy them: `git pull` then `firebase deploy --only firestore:rules --project secret-santa-2027-badf8`.
 5. Build and deploy Hosting: `npm run build` then `firebase deploy --only hosting`.
 
 Do not enable Firebase Storage or Firebase Cloud Functions under the strict no-card policy.
@@ -41,8 +41,8 @@ Do not enable Firebase Storage or Firebase Cloud Functions under the strict no-c
 ## Security status
 Firestore rules deny all client reads/writes in Phase 1. No service-account key is included. Do not loosen rules merely to make the UI work. Implement and test narrow policies feature by feature.
 
-## Phase 1 limitations
-- No registration/login yet.
+## Current limitations
+- Registration should not be tested until the updated Firestore rules are published.
 - No cloud image uploads.
 - No complete admin dashboard.
 - No draw/chat APIs.
