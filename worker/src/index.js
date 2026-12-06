@@ -1,5 +1,5 @@
 const POLICY="2027-v1", SESSION_TTL=1209600;
-const eventId = env => String(env.eventId(env) || "secret-santa-2027");
+const eventId = env => String(env.EVENT_ID || "secret-santa-2027");
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const b64=b=>{let s="";for(const x of b)s+=String.fromCharCode(x);return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");};
 const un64=s=>{s=s.replace(/-/g,"+").replace(/_/g,"/");const x=atob(s+"=".repeat((4-s.length%4)%4));return Uint8Array.from(x,c=>c.charCodeAt(0));};
