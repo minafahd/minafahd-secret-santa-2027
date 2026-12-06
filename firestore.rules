@@ -23,7 +23,7 @@ service cloud.firestore {
           'policyVersion', 'consentAcceptedAt', 'createdAt'
         ])
         && request.resource.data.uid == uid
-        && request.resource.data.eventId == 'secret-santa-2027'
+        && request.resource.data.eventId == 'change-this-event-id'
         && request.resource.data.registrationStatus == 'pending'
         && request.resource.data.consentAccepted == true
         && request.resource.data.policyVersion == '2027-v1'
