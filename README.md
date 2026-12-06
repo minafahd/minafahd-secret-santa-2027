@@ -38,6 +38,9 @@ Username registration and login are being implemented through the Cloudflare Wor
 
 Do not enable Firebase Storage or Firebase Cloud Functions under the strict no-card policy.
 
+## First Super Admin
+See `docs/ADMIN-BOOTSTRAP.md`. Admin roles are server-managed in Cloudflare D1; there is no public self-promotion endpoint. The role schema and `/admin/access` check are implemented, but the full admin dashboard and management endpoints are still pending.
+
 ## Security status
 Firestore rules deny all client reads/writes in Phase 1. No service-account key is included. Do not loosen rules merely to make the UI work. Implement and test narrow policies feature by feature.
 
