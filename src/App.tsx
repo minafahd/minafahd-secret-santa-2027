@@ -1,16 +1,17 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
   Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
-  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2
+  Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2, GripVertical
 } from "lucide-react";
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus, deleteAdminParticipant,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
   getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage,
+  getAdminChatThreads, getAdminChatMessages, sendAdminChatMessage,
   type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
   type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
-  type SecretChatThread, type SecretChatMessage
+  type SecretChatThread, type SecretChatMessage, type AdminChatThread
 } from "./lib/api";
 
 type Screen = "home" | "login" | "register" | "admin";
@@ -56,8 +57,9 @@ const adminStatusLabels: Record<string, string> = {
 function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role: AdminRole; currentUid: string }) {
   const canSeeParticipants = ["super_admin", "event_admin", "registration_admin"].includes(role);
   const canSeeCircles = ["super_admin", "event_admin", "circle_admin"].includes(role);
+  const canSeeChats = ["super_admin", "event_admin", "chat_moderator"].includes(role);
   const isSuperAdmin = role === "super_admin";
-  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins">(canSeeParticipants ? "registrations" : "circles");
+  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : "chats");
   const [items, setItems] = useState<AdminParticipant[]>([]);
   const [summary, setSummary] = useState<AdminParticipantSummary>({
     total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
@@ -156,7 +158,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         <div>
           <p className="text-sm font-bold text-forest">إدارة الحدث</p>
           <h1 className="mt-1 text-3xl font-black text-navy">لوحة الإدارة</h1>
-          <p className="mt-2 text-sm text-slate-500">إدارة طلبات الاشتراك والدوائر التجريبية والقرعة.</p>
+          <p className="mt-2 text-sm text-slate-500">إدارة طلبات الاشتراك والدوائر والقرعة والمحادثات.</p>
         </div>
         <button className="secondary-button" type="button" onClick={onBack}>العودة لحسابي</button>
       </div>
@@ -164,10 +166,11 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
       <div className="admin-tabs">
         {canSeeParticipants && <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>المشاركون والتسجيلات</button>}
         {canSeeCircles && <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>}
+        {canSeeChats && <button type="button" className={activeTab === "chats" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("chats")}>المحادثات</button>}
         {isSuperAdmin && <button type="button" className={activeTab === "admins" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("admins")}>إدارة المشرفين</button>}
       </div>
 
-      {activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
+      {activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
         <div className="admin-stats">
           {statCards.map(card => <div className="admin-stat" key={card.key}>
             <span>{card.label}</span>
@@ -252,7 +255,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
 
 function AdminRoles({ currentUid }: { currentUid: string }) {
   const [users, setUsers] = useState<AdminRoleUser[]>([]);
-  const [roleSelections, setRoleSelections] = useState<Record<string, "event_admin" | "registration_admin" | "circle_admin">>({});
+  const [roleSelections, setRoleSelections] = useState<Record<string, "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator">>({});
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("all");
@@ -274,7 +277,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }, [search, statusFilter, refresh]);
 
   async function assignRole(user: AdminRoleUser) {
-    const currentAssignableRole = user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" ? user.role : "event_admin";
+    const currentAssignableRole = user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin";
     const nextRole = roleSelections[user.uid] || currentAssignableRole;
     if (user.registrationStatus !== "approved") {
       setError("لا يمكن منح صلاحية إدارية إلا لمستخدم تم قبول اشتراكه.");
@@ -303,7 +306,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
     } finally { setWorkingUid(""); }
   }
 
-  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value || "مشارك بدون صلاحية إدارية";
+  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value === "chat_moderator" ? "مسؤول المحادثات" : value || "مشارك بدون صلاحية إدارية";
 
   return <div className="admin-page">
     <div className="admin-table-header"><div><h2>اختيار المشرفين من المستخدمين</h2><p className="mt-1 text-sm text-slate-500">كل الحسابات المسجلة تظهر هنا. اختر مسؤولية المستخدم من نفس الصف؛ منح الصلاحيات متاح للحسابات المقبولة فقط.</p></div><span>{users.length} مستخدم</span></div>
@@ -333,10 +336,11 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
               <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
               <td>{roleName(user.isActive ? user.role : null)}</td>
               <td>
-                <select className="role-row-select" value={roleSelections[user.uid] || (user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" }))}>
+                <select className="role-row-select" value={roleSelections[user.uid] || (user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" }))}>
                   <option value="event_admin">مساعد إدارة الحدث</option>
                   <option value="registration_admin">إدارة التسجيلات</option>
                   <option value="circle_admin">إدارة الدوائر والقرعة</option>
+                  <option value="chat_moderator">مسؤول المحادثات</option>
                 </select>
               </td>
               <td>
@@ -351,7 +355,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
         </tbody>
       </table>
     </div>
-    <p className="circle-helper">مساعد إدارة الحدث يستطيع إدارة التسجيلات والدوائر والقرعة. لا يمكن ترقية أي مستخدم إلى أدمن رئيسي أو سحب صلاحيتك الحالية من هذه الشاشة.</p>
+    <p className="circle-helper">مسؤول المحادثات يستطيع مراجعة المحادثات والرد باسم بابانويل. مساعد إدارة الحدث يستطيع إدارة التسجيلات والدوائر والقرعة والمحادثات. لا يمكن ترقية أي مستخدم إلى أدمن رئيسي أو سحب صلاحيتك الحالية من هذه الشاشة.</p>
   </div>;
 }
 
@@ -360,13 +364,14 @@ function AdminCircles() {
   const [people, setPeople] = useState<CircleEligibleParticipant[]>([]);
   const [assignments, setAssignments] = useState<AdminCircleAssignment[]>([]);
   const [selectedGivers, setSelectedGivers] = useState<string[]>([]);
+  const [draggingGiver, setDraggingGiver] = useState("");
+  const [dragOverGiver, setDragOverGiver] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [selectedCircleId, setSelectedCircleId] = useState("");
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
-  const [circleName, setCircleName] = useState("دائرة تجريبية - شباب");
+  const [circleName, setCircleName] = useState("دائرة شباب");
   const [gender, setGender] = useState<Gender>("male");
-  const [isTest, setIsTest] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
@@ -421,7 +426,7 @@ function AdminCircles() {
     setError("");
     setNotice("");
     try {
-      const result = await createAdminCircle({ name: circleName.trim(), gender, isTest });
+      const result = await createAdminCircle({ name: circleName.trim(), gender });
       setSelectedCircleId(result.circle.id);
       setCircleName("");
       setNotice("تم إنشاء الدائرة. اختر الأعضاء ثم احفظ العضوية.");
@@ -501,18 +506,25 @@ function AdminCircles() {
   }
 
 
-  async function swapSelectedAssignments() {
-    if (!selectedCircle || selectedGivers.length !== 2) return;
+  async function swapAssignmentPair(giverA: string, giverB: string) {
+    if (!selectedCircle || giverA === giverB || selectedCircle.publishedAt) return;
     setWorking(true); setError(""); setNotice("");
     try {
-      await swapAdminCircleAssignments(selectedCircle.id, selectedGivers[0], selectedGivers[1]);
+      await swapAdminCircleAssignments(selectedCircle.id, giverA, giverB);
       setSelectedGivers([]);
+      setDraggingGiver("");
+      setDragOverGiver("");
       const result = await getAdminCircleAssignments(selectedCircle.id);
       setAssignments(result.assignments || []);
       setNotice("تم تبديل المستلمين بنجاح. راجع الجدول قبل النشر.");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "تعذر تبديل المستلمين.");
+      setError(reason instanceof Error ? reason.message : "تعذر تبديل المستلمين. تأكد أن التبديل لا يجعل أي شخص يهدي لنفسه.");
     } finally { setWorking(false); }
+  }
+
+  async function swapSelectedAssignments() {
+    if (selectedGivers.length !== 2) return;
+    await swapAssignmentPair(selectedGivers[0], selectedGivers[1]);
   }
 
   async function publishDraw() {
@@ -539,15 +551,13 @@ function AdminCircles() {
 
   return <div className="circles-admin">
     <div className="circles-intro">
-      <div><h2>إدارة الدوائر والقرعة</h2><p>أنشئ دائرة تجريبية، أضف المشاركين المقبولين، ثم نفّذ القرعة مرة واحدة.</p></div>
-      <span className="test-mode-badge">التجربة منفصلة عن الدوائر الرسمية</span>
+      <div><h2>إدارة الدوائر والقرعة</h2><p>أنشئ دائرة، أضف المشاركين المقبولين، ثم جهّز القرعة وراجعها قبل النشر.</p></div>
     </div>
 
     <form className="circle-create-form" onSubmit={handleCreateCircle}>
       <h3>إنشاء دائرة جديدة</h3>
-      <label className="circle-field circle-name-field"><span>اسم الدائرة</span><input value={circleName} onChange={event => setCircleName(event.target.value)} required minLength={3} maxLength={60} placeholder="مثال: دائرة تجريبية - شباب"/></label>
+      <label className="circle-field circle-name-field"><span>اسم الدائرة</span><input value={circleName} onChange={event => setCircleName(event.target.value)} required minLength={3} maxLength={60} placeholder="مثال: دائرة شباب"/></label>
       <label className="circle-field"><span>النوع</span><select value={gender} onChange={event => setGender(event.target.value as Gender)}><option value="male">أولاد</option><option value="female">بنات</option></select></label>
-      <label className="circle-test-toggle"><input type="checkbox" checked={isTest} onChange={event => setIsTest(event.target.checked)}/><span>دائرة تجريبية</span></label>
       <button className="primary-button" type="submit" disabled={working || circleName.trim().length < 3}>{working ? "جاري الإنشاء..." : "إنشاء الدائرة"}</button>
     </form>
 
@@ -561,7 +571,7 @@ function AdminCircles() {
           circles.length === 0 ? <p className="text-sm text-slate-500">لم يتم إنشاء دوائر بعد.</p> :
           circles.map(circle => <button type="button" key={circle.id} className={"circle-list-item " + (circle.id === selectedCircleId ? "circle-list-item-active" : "")} onClick={() => setSelectedCircleId(circle.id)}>
             <b>{circle.name}</b>
-            <span>{circle.gender === "male" ? "أولاد" : "بنات"} · {circle.isTest ? "تجريبية" : "رسمية"}</span>
+            <span>{circle.gender === "male" ? "أولاد" : "بنات"} · {circle.isTest ? "قديمة (تجريبية)" : "رسمية"}</span>
             <small>{circle.memberCount} أعضاء · {circle.status === "open" ? "مفتوحة" : circle.status === "drawn" ? (circle.publishedAt ? "منشورة" : "جاهزة للنشر") : circle.status === "drawing" ? "جارٍ تجهيز القرعة" : "مغلقة"}</small>
           </button>)}
       </aside>
@@ -569,7 +579,7 @@ function AdminCircles() {
       <section className="circle-detail-panel">
         {!selectedCircle ? <div className="admin-empty">أنشئ دائرة جديدة لبدء التجربة.</div> : <>
           <div className="circle-detail-heading">
-            <div><h3>{selectedCircle.name}</h3><p>{selectedCircle.isTest ? "دائرة تجريبية" : "دائرة رسمية"} · {selectedCircle.gender === "male" ? "أولاد" : "بنات"}</p></div>
+            <div><h3>{selectedCircle.name}</h3><p>{selectedCircle.isTest ? "دائرة قديمة من الاختبارات السابقة" : "دائرة رسمية"} · {selectedCircle.gender === "male" ? "أولاد" : "بنات"}</p></div>
             <span className={"admin-status " + (selectedCircle.publishedAt ? "admin-status-approved" : "admin-status-pending")}>{selectedCircle.status === "drawn" ? (selectedCircle.publishedAt ? "منشورة" : "جاهزة للنشر") : selectedCircle.status === "open" ? "مفتوحة للتعديل" : "مقفولة"}</span>
           </div>
           <div className="circle-member-toolbar">
@@ -605,11 +615,11 @@ function AdminCircles() {
             {previewError && <div className="notice-error"><CircleAlert size={18}/>{previewError}</div>}
             {previewLoading ? <p className="circle-helper">جاري تحميل التوزيع...</p> : assignments.length === 0 ? <p className="admin-empty">لا يوجد توزيع محفوظ لهذه الدائرة.</p> :
               <>
-                <p className="swap-instructions">طريقة التبديل: ضع علامة في خانة «اختيار للتبديل» أمام صفّين مختلفين، ثم اضغط زر «بدّل المستلمين» أسفل الجدول. الشخصان سيحتفظان بأسمائهما، لكن كل واحد سيأخذ مستلم الشخص الآخر.</p>
+                <p className="swap-instructions">طريقة سهلة: اسحب صف الشخص وأسقطه على صف الشخص الآخر للتبديل فورًا. ويمكنك بدلًا من ذلك تحديد صفّين من مربعات الاختيار والضغط على زر التبديل.</p>
                 <div className="admin-table-wrap draw-preview-table"><table className="admin-table">
                   <thead><tr><th>اختيار للتبديل</th><th>الشخص الذي سيهدي</th><th>الشخص الذي سيستلم الهدية</th></tr></thead>
-                  <tbody>{assignments.map(assignment => <tr key={assignment.giverUid}>
-                    <td><input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
+                  <tbody>{assignments.map(assignment => <tr key={assignment.giverUid} draggable={!selectedCircle.publishedAt && !working} onDragStart={event => { setDraggingGiver(assignment.giverUid); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", assignment.giverUid); }} onDragOver={event => { if (!selectedCircle.publishedAt && !working && draggingGiver && draggingGiver !== assignment.giverUid) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverGiver(assignment.giverUid); } }} onDragLeave={() => setDragOverGiver(current => current === assignment.giverUid ? "" : current)} onDrop={event => { event.preventDefault(); const sourceUid = draggingGiver || event.dataTransfer.getData("text/plain"); setDragOverGiver(""); if (sourceUid && sourceUid !== assignment.giverUid) void swapAssignmentPair(sourceUid, assignment.giverUid); }} onDragEnd={() => { setDraggingGiver(""); setDragOverGiver(""); }} className={dragOverGiver === assignment.giverUid ? "bg-emerald-50 ring-2 ring-inset ring-emerald-300" : draggingGiver === assignment.giverUid ? "opacity-50" : "cursor-grab"}>
+                    <td><span className="inline-flex items-center gap-1 text-slate-400" title="اسحب الصف وضعه على صف آخر"><GripVertical size={16}/></span> <input type="checkbox" checked={selectedGivers.includes(assignment.giverUid)} disabled={Boolean(selectedCircle.publishedAt) || working} onChange={() => setSelectedGivers(current => current.includes(assignment.giverUid) ? current.filter(uid => uid !== assignment.giverUid) : current.length < 2 ? [...current, assignment.giverUid] : [current[1], assignment.giverUid])}/></td>
                     <td><b>{assignment.giverName}</b><small dir="ltr">@{assignment.giverUsername}</small></td>
                     <td><b>{assignment.receiverName}</b><small dir="ltr">@{assignment.receiverUsername}</small></td>
                   </tr>)}</tbody>
@@ -625,6 +635,107 @@ function AdminCircles() {
       </section>
     </div>
   </div>;
+}
+
+
+function AdminChats() {
+  const [threads, setThreads] = useState<AdminChatThread[]>([]);
+  const [selectedThreadId, setSelectedThreadId] = useState("");
+  const [messages, setMessages] = useState<SecretChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const selectedThread = threads.find(thread => thread.threadId === selectedThreadId) || null;
+
+  useEffect(() => {
+    let active = true;
+    const load = () => getAdminChatThreads()
+      .then(result => {
+        if (!active) return;
+        const next = result.threads || [];
+        setThreads(next);
+        setSelectedThreadId(current => current && next.some(thread => thread.threadId === current) ? current : next[0]?.threadId || "");
+      })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل محادثات المشاركين."); })
+      .finally(() => { if (active) setLoadingThreads(false); });
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedThread) { setMessages([]); return; }
+    let active = true;
+    const load = () => getAdminChatMessages(selectedThread.circleId, selectedThread.giverUid)
+      .then(result => { if (active) setMessages(result.messages || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل رسائل المحادثة."); })
+      .finally(() => { if (active) setLoadingMessages(false); });
+    setLoadingMessages(true);
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedThread?.circleId, selectedThread?.giverUid]);
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedThread || !draft.trim()) return;
+    setSending(true); setError("");
+    try {
+      await sendAdminChatMessage(selectedThread.circleId, selectedThread.giverUid, draft.trim());
+      setDraft("");
+      const result = await getAdminChatMessages(selectedThread.circleId, selectedThread.giverUid);
+      setMessages(result.messages || []);
+      setThreads(current => current.map(thread => thread.threadId === selectedThread.threadId
+        ? { ...thread, lastMessage: draft.trim(), lastMessageAt: Math.floor(Date.now() / 1000) }
+        : thread));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إرسال رسالة بابانويل.");
+    } finally { setSending(false); }
+  }
+
+  return <section className="mt-4 secret-chat-panel">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 className="text-xl font-black text-navy">محادثات المشاركين</h2>
+        <p className="mt-1 text-sm text-slate-500">يمكنك مراجعة المحادثات والرد على الطرفين باسم بابانويل. لن يظهر اسم المسؤول الحقيقي للمشاركين.</p>
+      </div>
+      <span className="assignment-label">{threads.length} محادثة</span>
+    </div>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {loadingThreads ? <div className="pending-card"><Clock3 size={22}/><p>جاري تحميل المحادثات...</p></div> :
+      threads.length === 0 ? <div className="pending-card"><MessageCircle size={24}/><div><h3 className="font-bold">لا توجد محادثات منشورة</h3><p className="mt-1 text-sm leading-7">ستظهر هنا محادثات الدوائر بعد نشر القرعة.</p></div></div> :
+      <div className="secret-chat-layout">
+        <aside className="secret-chat-threads">
+          {threads.map(thread => <button type="button" key={thread.threadId} className={"secret-chat-thread " + (thread.threadId === selectedThreadId ? "secret-chat-thread-active" : "")} onClick={() => setSelectedThreadId(thread.threadId)}>
+            <b>{thread.giverName} ← {thread.receiverName}</b>
+            <span>Secret Santa: {thread.giverName}</span>
+            <small>{thread.circleName}</small>
+            <small dir="ltr">@{thread.giverUsername} → @{thread.receiverUsername}</small>
+            {thread.lastMessage && <small className="secret-chat-last">{thread.lastMessage}</small>}
+          </button>)}
+        </aside>
+        <div className="secret-chat-conversation">
+          {selectedThread && <>
+            <div className="secret-chat-conversation-heading">
+              <b>{selectedThread.giverName} ↔ {selectedThread.receiverName}</b>
+              <span>{selectedThread.circleName} · عرض إداري</span>
+            </div>
+            <div className="secret-chat-messages">
+              {loadingMessages ? <p className="circle-helper">جاري تحميل الرسائل...</p> : messages.length === 0 ? <p className="circle-helper">لا توجد رسائل بعد في هذه المحادثة.</p> :
+                messages.map(message => <div className={"secret-chat-message " + (message.senderLabel === "بابانويل" ? "secret-chat-message-me" : "")} key={message.id}>
+                  <small>{message.senderLabel}</small><p>{message.body}</p><time>{new Date(message.createdAt * 1000).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}</time>
+                </div>)}
+            </div>
+            <form className="secret-chat-compose" onSubmit={sendMessage}>
+              <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={2000} rows={2} placeholder="اكتب رسالة باسم بابانويل..." required />
+              <button className="primary-button" type="submit" disabled={sending || !draft.trim()}>{sending ? "إرسال..." : "إرسال باسم بابانويل"} <Send size={16}/></button>
+            </form>
+          </>}
+        </div>
+      </div>}
+  </section>;
 }
 
 function MyAssignments() {
@@ -723,7 +834,7 @@ function SecretChat() {
 
   return <section className="mt-8 secret-chat-panel">
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="text-xl font-black text-navy">المحادثات السرية</h2><p className="mt-1 text-sm text-slate-500">تظهر المحادثات بعد نشر القرعة فقط، وهوية الـ Secret Santa تظل مخفية.</p></div>
+      <div><h2 className="text-xl font-black text-navy">المحادثات السرية</h2><p className="mt-1 text-sm text-slate-500">تظهر المحادثات بعد نشر القرعة. يمكن للمشرفين المصرح لهم مراجعتها عند الحاجة، وتظهر رسائل الإدارة باسم بابانويل.</p></div>
       <span className="assignment-label">{threads.length} محادثة</span>
     </div>
     {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
