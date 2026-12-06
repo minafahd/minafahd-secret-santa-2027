@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://secret-santa-2027-api.secret-santa-2027-badf8.workers.dev").replace(/\/$/, "");
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
 const SESSION_KEY = "secretSanta2027Session";
 
 export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
