@@ -103,6 +103,19 @@ export type SecretChatMessage = {
   body: string;
   createdAt: number;
 };
+export type AdminChatThread = {
+  circleId: string;
+  giverUid: string;
+  receiverUid: string;
+  threadId: string;
+  circleName: string;
+  giverName: string;
+  giverUsername: string;
+  receiverName: string;
+  receiverUsername: string;
+  lastMessage: string;
+  lastMessageAt: number | null;
+};
 
 type AuthResponse = { ok: boolean; sessionToken: string; profile: ParticipantProfile };
 type ApiError = { message?: string; error?: string };
@@ -225,7 +238,7 @@ export async function getAdminRoleUsers(search = "", status: "all" | AdminPartic
 export async function changeAdminRole(data: {
   action: "grant" | "revoke";
   username?: string;
-  role?: "event_admin" | "registration_admin" | "circle_admin";
+  role?: "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator";
   uid?: string;
 }): Promise<{ ok: boolean; admin?: AdminRoleEntry }> {
   return request<{ ok: boolean; admin?: AdminRoleEntry }>("/admin/roles", {
@@ -257,6 +270,22 @@ export async function publishAdminCircleDraw(circleId: string): Promise<{ ok: bo
   });
 }
 
+export async function getAdminChatThreads(): Promise<{ ok: boolean; threads: AdminChatThread[] }> {
+  return request<{ ok: boolean; threads: AdminChatThread[] }>("/admin/chat/threads");
+}
+
+export async function getAdminChatMessages(circleId: string, giverUid: string): Promise<{ ok: boolean; messages: SecretChatMessage[] }> {
+  const params = new URLSearchParams({ circleId, giverUid });
+  return request<{ ok: boolean; messages: SecretChatMessage[] }>("/admin/chat/messages?" + params.toString());
+}
+
+export async function sendAdminChatMessage(circleId: string, giverUid: string, message: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/admin/chat/messages", {
+    method: "POST",
+    body: JSON.stringify({ circleId, giverUid, message })
+  });
+}
+
 export async function getMyChatThreads(): Promise<{ ok: boolean; threads: SecretChatThread[] }> {
   return request<{ ok: boolean; threads: SecretChatThread[] }>("/chat/threads");
 }
@@ -285,7 +314,6 @@ export async function getAdminCircles(): Promise<{ ok: boolean; circles: AdminCi
 export async function createAdminCircle(data: {
   name: string;
   gender: "male" | "female";
-  isTest: boolean;
 }): Promise<{ ok: boolean; circle: AdminCircle }> {
   return request<{ ok: boolean; circle: AdminCircle }>("/admin/circles", {
     method: "POST",
