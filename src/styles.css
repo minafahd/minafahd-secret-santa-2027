@@ -1,0 +1,24 @@
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+:root{font-family:'Cairo',Tahoma,sans-serif;color:#17263b;background:#f6f3eb;font-synthesis:none}
+*{box-sizing:border-box}
+body{margin:0;min-width:320px}
+button:disabled{cursor:not-allowed;opacity:.8}
+.brand-mark{display:grid;place-items:center;width:42px;height:42px;border-radius:14px;color:white;background:#b52636;box-shadow:0 8px 20px #b5263630}
+.hero{position:relative}
+.hero-art{min-height:360px;display:grid;place-items:center;position:relative;overflow:hidden;border-radius:32px;background:radial-gradient(circle at 50% 35%,#29415d 0,#101c32 65%);box-shadow:0 24px 60px #101c3220}
+.gift-box{position:relative;width:190px;height:170px;border-radius:12px 12px 20px 20px;background:linear-gradient(135deg,#d13a48,#9f1f31);box-shadow:0 25px 45px #0005;transform:rotate(-5deg)}
+.gift-box:before{content:'';position:absolute;top:-22px;left:-12px;right:-12px;height:35px;border-radius:9px;background:#e14a56}
+.gift-ribbon-v{position:absolute;z-index:2;top:-22px;bottom:0;left:calc(50% - 13px);width:26px;background:#e8c76d}
+.gift-ribbon-h{position:absolute;z-index:3;top:65px;left:0;right:0;height:20px;background:#e8c76d}
+.gift-bow{position:absolute;z-index:4;top:-69px;left:56px;color:#e8c76d;font-size:100px;line-height:1;transform:rotate(90deg)}
+.hero-caption{position:absolute;bottom:28px;color:#fff;letter-spacing:2px;font-size:18px}
+.hero-caption b{color:#e8c76d}
+.snow{position:absolute;color:#fff8;font-size:34px}
+.snow-one{top:45px;right:55px}.snow-two{bottom:85px;left:50px}
+.primary-button{display:inline-flex;align-items:center;gap:10px;border:0;border-radius:14px;padding:13px 20px;background:#b52636;color:white;font-weight:700}
+.feature-card{border:1px solid #e7e2d8;border-radius:20px;padding:24px;background:#fff;box-shadow:0 8px 24px #17263b08}
+.feature-icon{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:#eaf2ed;color:#205a43}
+@media(max-width:640px){.hero-art{min-height:290px}.hero{padding-top:48px;padding-bottom:48px}}
