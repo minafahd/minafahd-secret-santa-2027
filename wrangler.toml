@@ -10,6 +10,7 @@ APP_ORIGINS = "https://secret-santa-2027-badf8.web.app,https://secret-santa-2027
 binding = "AUTH_DB"
 database_name = "secret-santa-2027-auth"
 database_id = "c3e8a1c4-a3dd-4c69-824c-42c9354a5c81"
+  migrations_dir = "migrations"
 
 # SESSION_ENCRYPTION_KEY and INDEX_PEPPER must be added as Worker secrets.
 # Never put their values, Firebase service-account JSON, or admin tokens in Git.
