@@ -539,11 +539,13 @@ function MyAssignments() {
 
   useEffect(() => {
     let active = true;
-    getMySecretAssignments()
+    const load = () => getMySecretAssignments()
       .then(result => { if (active) setAssignments(result.assignments || []); })
       .catch(error => { if (active) setAssignmentError(error instanceof Error ? error.message : "تعذر تحميل نتيجة القرعة."); })
       .finally(() => { if (active) setLoadingAssignments(false); });
-    return () => { active = false; };
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 10000);
+    return () => { active = false; window.clearInterval(timer); };
   }, []);
 
   return <div className="mt-8">
