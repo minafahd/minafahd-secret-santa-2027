@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS circle_members (
   circle_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
   uid TEXT NOT NULL,
+  is_test INTEGER NOT NULL CHECK (is_test IN (0,1)),
   added_by TEXT NOT NULL,
   added_at INTEGER NOT NULL,
   PRIMARY KEY(circle_id, uid)
@@ -25,6 +26,9 @@ CREATE TABLE IF NOT EXISTS circle_members (
 
 CREATE INDEX IF NOT EXISTS idx_circle_members_event_uid
   ON circle_members(event_id, uid);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_circle_members_unique_official
+  ON circle_members(event_id, uid) WHERE is_test = 0;
 
 CREATE TABLE IF NOT EXISTS secret_assignments (
   circle_id TEXT NOT NULL,
