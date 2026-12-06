@@ -40,6 +40,7 @@ export type AdminParticipantSummary = {
 };
 
 export type AdminCircleMember = { uid: string; username: string; fullName: string };
+export type CircleEligibleParticipant = { uid: string; username: string; fullName: string; gender: "male" | "female" };
 export type AdminCircle = {
   id: string;
   name: string;
@@ -155,6 +156,10 @@ export async function updateParticipantStatus(
 }
 
 
+export async function getEligibleCircleParticipants(): Promise<{ ok: boolean; participants: CircleEligibleParticipant[] }> {
+  return request<{ ok: boolean; participants: CircleEligibleParticipant[] }>("/admin/circles/eligible");
+}
+
 export async function getAdminCircles(): Promise<{ ok: boolean; circles: AdminCircle[] }> {
   return request<{ ok: boolean; circles: AdminCircle[] }>("/admin/circles");
 }
@@ -185,14 +190,14 @@ export async function drawAdminCircle(circleId: string): Promise<{
   ok: boolean;
   circle: { id: string; name: string; status: "drawn"; participantCount: number; isTest: boolean };
 }> {
-  return request("/admin/circles/draw", {
+  return request<{ ok: boolean; circle: { id: string; name: string; status: "drawn"; participantCount: number; isTest: boolean } }>("/admin/circles/draw", {
     method: "POST",
     body: JSON.stringify({ circleId })
   });
 }
 
 export async function getMySecretAssignments(): Promise<{ ok: boolean; assignments: MySecretAssignment[] }> {
-  return request("/matches/me");
+  return request<{ ok: boolean; assignments: MySecretAssignment[] }>("/matches/me");
 }
 
 export async function logoutParticipant(): Promise<void> {
