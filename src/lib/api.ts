@@ -199,6 +199,20 @@ export async function updateParticipantStatus(
   });
 }
 
+export async function deleteAdminParticipant(uid: string): Promise<{
+  ok: boolean;
+  deletedParticipant: { uid: string; username: string; fullName: string; previousStatus: AdminParticipantStatus };
+  resetCircles: number;
+  firestoreProfileDeleted: boolean;
+  authAccountDeleted: boolean;
+  appAccessRevoked: boolean;
+}> {
+  return request("/admin/participants/delete", {
+    method: "POST",
+    body: JSON.stringify({ uid })
+  });
+}
+
 export async function getAdminRoles(): Promise<{ ok: boolean; admins: AdminRoleEntry[] }> {
   return request<{ ok: boolean; admins: AdminRoleEntry[] }>("/admin/roles");
 }
