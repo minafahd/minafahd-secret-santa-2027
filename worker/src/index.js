@@ -232,8 +232,8 @@ async function changeCircleMember(req, env, session) {
   }
   try {
     await env.AUTH_DB.prepare(
-      "INSERT INTO circle_members (circle_id,event_id,uid,added_by,added_at) VALUES (?,?,?,?,?)"
-    ).bind(circleId, EVENT_ID, uid, session.uid, now).run();
+      "INSERT INTO circle_members (circle_id,event_id,uid,is_test,added_by,added_at) VALUES (?,?,?,?,?,?)"
+    ).bind(circleId, EVENT_ID, uid, Number(circle.is_test), session.uid, now).run();
   } catch {
     return reply({ error: "ALREADY_MEMBER", message: "المشترك موجود بالفعل في هذه الدائرة." }, 409);
   }
