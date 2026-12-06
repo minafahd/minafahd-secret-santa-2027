@@ -290,8 +290,8 @@ export async function changeAdminCircleMember(
   });
 }
 
-export async function deleteAdminCircle(circleId: string): Promise<{ ok: boolean; deletedCircle: { id: string; name: string } }> {
-  return request<{ ok: boolean; deletedCircle: { id: string; name: string } }>("/admin/circles/delete", {
+export async function deleteAdminCircle(circleId: string): Promise<{ ok: boolean; deletedCircle: { id: string; name: string; wasTest: boolean; wasPublished: boolean } }> {
+  return request<{ ok: boolean; deletedCircle: { id: string; name: string; wasTest: boolean; wasPublished: boolean } }>("/admin/circles/delete", {
     method: "POST",
     body: JSON.stringify({ circleId })
   });
