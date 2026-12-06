@@ -76,6 +76,15 @@ export type AdminRoleEntry = {
   isActive: boolean;
   grantedAt: number;
 };
+export type AdminRoleUser = {
+  uid: string;
+  username: string;
+  fullName: string;
+  gender: "male" | "female";
+  registrationStatus: AdminParticipantStatus;
+  role: Exclude<AdminRole, "participant"> | null;
+  isActive: boolean;
+};
 export type SecretChatThread = {
   circleId: string;
   giverUid: string;
@@ -194,6 +203,11 @@ export async function getAdminRoles(): Promise<{ ok: boolean; admins: AdminRoleE
   return request<{ ok: boolean; admins: AdminRoleEntry[] }>("/admin/roles");
 }
 
+export async function getAdminRoleUsers(search = "", status: "all" | AdminParticipantStatus = "all"): Promise<{ ok: boolean; users: AdminRoleUser[] }> {
+  const params = new URLSearchParams({ search, status });
+  return request<{ ok: boolean; users: AdminRoleUser[] }>("/admin/roles/users?" + params.toString());
+}
+
 export async function changeAdminRole(data: {
   action: "grant" | "revoke";
   username?: string;
@@ -273,6 +287,13 @@ export async function changeAdminCircleMember(
   return request<{ ok: boolean }>("/admin/circles/members", {
     method: "POST",
     body: JSON.stringify({ circleId, uid, action })
+  });
+}
+
+export async function deleteAdminCircle(circleId: string): Promise<{ ok: boolean; deletedCircle: { id: string; name: string } }> {
+  return request<{ ok: boolean; deletedCircle: { id: string; name: string } }>("/admin/circles/delete", {
+    method: "POST",
+    body: JSON.stringify({ circleId })
   });
 }
 
