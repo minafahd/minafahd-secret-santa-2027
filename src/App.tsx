@@ -425,17 +425,22 @@ function AdminCircles() {
 
   async function removeCircle() {
     if (!selectedCircle) return;
-    if (selectedCircle.publishedAt !== null) {
-      setError("لا يمكن حذف دائرة تم نشر قرعتها.");
+    if (selectedCircle.publishedAt !== null && !selectedCircle.isTest) {
+      setError("لا يمكن حذف دائرة رسمية تم نشر قرعتها.");
       return;
     }
-    if (!window.confirm("سيتم حذف دائرة «" + selectedCircle.name + "» وجميع أعضائها وتوزيعها ورسائلها. سيتمكن الأعضاء من الانضمام إلى دوائر أخرى. هل تريد المتابعة؟")) return;
+    const publishedTestWarning = selectedCircle.isTest && selectedCircle.publishedAt !== null
+      ? "تنبيه: هذه دائرة تجريبية منشورة بالفعل. حذفها سيزيل نتيجة القرعة من حسابات المشاركين ويمسح محادثاتها ورسائلها. "
+      : "";
+    if (!window.confirm(publishedTestWarning + "سيتم حذف دائرة «" + selectedCircle.name + "» وجميع أعضائها وتوزيعها ورسائلها. سيتمكن الأعضاء من الانضمام إلى دوائر أخرى. هل تريد المتابعة؟")) return;
     setWorking(true); setError(""); setNotice("");
     try {
       const result = await deleteAdminCircle(selectedCircle.id);
       setSelectedCircleId("");
       setSelectedUids([]);
-      setNotice("تم حذف دائرة «" + result.deletedCircle.name + "» بنجاح.");
+      setNotice(result.deletedCircle.wasPublished
+        ? "تم حذف الدائرة التجريبية المنشورة «" + result.deletedCircle.name + "» وإزالة نتائجها ومحادثاتها."
+        : "تم حذف دائرة «" + result.deletedCircle.name + "» بنجاح.");
       setRefresh(value => value + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر حذف الدائرة.");
@@ -549,10 +554,11 @@ function AdminCircles() {
             </button>
           </div>
           <div className="circle-delete-row">
-            <button className="admin-action admin-action-rejected" type="button" disabled={working || selectedCircle.publishedAt !== null || selectedCircle.status === "drawing"} onClick={() => void removeCircle()}>
+            <button className="admin-action admin-action-rejected" type="button" disabled={working || (selectedCircle.publishedAt !== null && !selectedCircle.isTest) || selectedCircle.status === "drawing"} onClick={() => void removeCircle()}>
               حذف الدائرة القديمة
             </button>
-            {selectedCircle.publishedAt !== null && <small>لا يمكن حذف دائرة منشورة أو بدأ نشرها.</small>}
+            {selectedCircle.publishedAt !== null && !selectedCircle.isTest && <small>الدائرة الرسمية المنشورة لا يمكن حذفها.</small>}
+            {selectedCircle.publishedAt !== null && selectedCircle.isTest && <small>دائرة تجريبية منشورة: الحذف سيمسح النتائج والمحادثات المرتبطة بها.</small>}
           </div>
           {selectedCircle.memberCount < 2 && selectedCircle.status === "open" && <p className="circle-helper">أضف مشتركين مقبولين اثنين على الأقل قبل إجراء القرعة.</p>}
           {selectedCircle.status === "drawn" && <div className="draw-preview">
