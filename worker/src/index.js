@@ -91,6 +91,174 @@ async function listAdminParticipants(req, env, session) {
   });
 }
 
+
+async function getStoredFirebaseTokenForUser(env, uid) {
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT token_hash,encrypted_auth FROM app_sessions WHERE uid=? ORDER BY created_at DESC LIMIT 10"
+  ).bind(uid).all();
+  for (const row of rows.results || []) {
+    try {
+      let auth = await unseal(env, row.encrypted_auth);
+      if (!auth?.idToken || !auth?.refreshToken) continue;
+      if (Number(auth.exp || 0) < Date.now() + 120000) {
+        const refreshed = await fetch(
+          "https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(env.FIREBASE_API_KEY),
+          {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: auth.refreshToken })
+          }
+        );
+        const body = await refreshed.json().catch(() => ({}));
+        if (!refreshed.ok || !body.id_token) continue;
+        auth = {
+          idToken: body.id_token,
+          refreshToken: body.refresh_token,
+          exp: Date.now() + Number(body.expires_in || 3600) * 1000
+        };
+        await env.AUTH_DB.prepare(
+          "UPDATE app_sessions SET encrypted_auth=? WHERE token_hash=?"
+        ).bind(await seal(env, auth), row.token_hash).run();
+      }
+      return auth.idToken;
+    } catch {
+      // Try another stored session. App access will still be blocked by deleting the D1 identity.
+    }
+  }
+  return null;
+}
+
+async function deleteFirestoreProfile(env, idToken, uid) {
+  const url = "https://firestore.googleapis.com/v1/projects/" + env.FIREBASE_PROJECT_ID +
+    "/databases/(default)/documents/profiles/" + encodeURIComponent(uid);
+  const response = await fetch(url, {
+    method: "DELETE",
+    headers: { authorization: "Bearer " + idToken }
+  });
+  return response.ok || response.status === 404;
+}
+
+async function deleteAdminParticipant(req, env, session) {
+  const actorRole = await roleFor(env, session.uid);
+  if (!["super_admin", "registration_admin", "event_admin"].includes(actorRole)) {
+    return reply({ error: "FORBIDDEN", message: "ليس لديك صلاحية حذف المشاركين." }, 403);
+  }
+
+  const body = await req.json();
+  const uid = typeof body.uid === "string" ? body.uid.trim() : "";
+  if (!uid || uid.length > 128) {
+    return reply({ error: "INVALID_INPUT", message: "معرّف المشارك غير صالح." }, 400);
+  }
+  if (uid === session.uid) {
+    return reply({ error: "SELF_DELETE_NOT_ALLOWED", message: "لا يمكنك حذف حسابك الحالي من لوحة المشاركين." }, 409);
+  }
+
+  const target = await env.AUTH_DB.prepare(
+    "SELECT uid,username,full_name AS fullName,registration_status AS registrationStatus FROM participant_profiles WHERE uid=? AND event_id=?"
+  ).bind(uid, EVENT_ID).first();
+  if (!target) return reply({ error: "PARTICIPANT_NOT_FOUND", message: "المشارك غير موجود أو تم حذفه بالفعل." }, 404);
+
+  const adminRole = await env.AUTH_DB.prepare(
+    "SELECT role,is_active AS isActive FROM admin_roles WHERE uid=? AND event_id=?"
+  ).bind(uid, EVENT_ID).first();
+  if (adminRole && (Number(adminRole.isActive) === 1 || adminRole.role === "super_admin")) {
+    return reply({
+      error: "ADMIN_ACCOUNT_PROTECTED",
+      message: "هذا الحساب لديه صلاحية إدارية. اسحب الصلاحية من إدارة المشرفين أولاً، ثم احذف المشارك."
+    }, 409);
+  }
+
+  const relatedCircles = await env.AUTH_DB.prepare(
+    "SELECT c.id,c.name,c.status,c.published_at AS publishedAt FROM circles c WHERE c.event_id=? AND (" +
+      "EXISTS (SELECT 1 FROM circle_members cm WHERE cm.circle_id=c.id AND cm.event_id=c.event_id AND cm.uid=?) OR " +
+      "EXISTS (SELECT 1 FROM secret_assignments a WHERE a.circle_id=c.id AND a.event_id=c.event_id AND (a.giver_uid=? OR a.receiver_uid=?))) " +
+      "ORDER BY c.created_at"
+  ).bind(EVENT_ID, uid, uid, uid).all();
+  const circles = relatedCircles.results || [];
+  const publishedCircle = circles.find(circle => circle.publishedAt !== null && Number(circle.publishedAt) > 0);
+  if (publishedCircle) {
+    return reply({
+      error: "PARTICIPANT_IN_PUBLISHED_CIRCLE",
+      message: "لا يمكن حذف هذا المشارك لأنه مرتبط بقرعة منشورة في دائرة «" + publishedCircle.name +
+        "». حذف عضو بعد النشر سيؤثر على نتائج ومحادثات باقي المشاركين. عالج الدائرة المنشورة أولاً."
+    }, 409);
+  }
+  const busyCircle = circles.find(circle => circle.status === "drawing" || Number(circle.publishedAt) === 0);
+  if (busyCircle) {
+    return reply({
+      error: "PARTICIPANT_CIRCLE_BUSY",
+      message: "لا يمكن حذف المشارك الآن لأن الدائرة «" + busyCircle.name + "» يجري تجهيزها أو نشرها."
+    }, 409);
+  }
+
+  // Capture one target auth token before removing app_sessions. It lets us clean up
+  // the Firestore profile and Firebase Auth account where a stored session exists.
+  const targetIdToken = await getStoredFirebaseTokenForUser(env, uid);
+  const statements = [];
+  for (const circle of circles) {
+    statements.push(env.AUTH_DB.prepare(
+      "DELETE FROM secret_messages WHERE circle_id=? AND event_id=?"
+    ).bind(circle.id, EVENT_ID));
+    statements.push(env.AUTH_DB.prepare(
+      "DELETE FROM secret_assignments WHERE circle_id=? AND event_id=?"
+    ).bind(circle.id, EVENT_ID));
+    statements.push(env.AUTH_DB.prepare(
+      "UPDATE circles SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE 'open' END,drawn_at=NULL,published_at=NULL " +
+      "WHERE id=? AND event_id=? AND published_at IS NULL AND status<>'drawing'"
+    ).bind(circle.id, EVENT_ID));
+    statements.push(env.AUTH_DB.prepare(
+      "DELETE FROM circle_members WHERE circle_id=? AND event_id=? AND uid=?"
+    ).bind(circle.id, EVENT_ID, uid));
+  }
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM circle_audit WHERE event_id=? AND (actor_uid=? OR instr(details,?)>0)"
+  ).bind(EVENT_ID, uid, uid));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM participant_status_audit WHERE event_id=? AND (target_uid=? OR actor_uid=?)"
+  ).bind(EVENT_ID, uid, uid));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM admin_role_audit WHERE event_id=? AND (target_uid=? OR actor=?)"
+  ).bind(EVENT_ID, uid, uid));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM admin_roles WHERE uid=? AND event_id=? AND is_active=0"
+  ).bind(uid, EVENT_ID));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM app_sessions WHERE uid=?"
+  ).bind(uid));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM participant_profiles WHERE uid=? AND event_id=?"
+  ).bind(uid, EVENT_ID));
+  statements.push(env.AUTH_DB.prepare(
+    "DELETE FROM identity_map WHERE uid=?"
+  ).bind(uid));
+  await env.AUTH_DB.batch(statements);
+
+  let firestoreProfileDeleted = false;
+  let authAccountDeleted = false;
+  if (targetIdToken) {
+    try {
+      firestoreProfileDeleted = await deleteFirestoreProfile(env, targetIdToken, uid);
+    } catch (error) {
+      console.error("participant_firestore_cleanup_failed", uid, String(error));
+    }
+    try {
+      await firebase(env, "delete", { idToken: targetIdToken });
+      authAccountDeleted = true;
+    } catch (error) {
+      console.error("participant_auth_cleanup_failed", uid, String(error));
+    }
+  }
+
+  return reply({
+    ok: true,
+    deletedParticipant: { uid, username: target.username, fullName: target.fullName, previousStatus: target.registrationStatus },
+    resetCircles: circles.length,
+    firestoreProfileDeleted,
+    authAccountDeleted,
+    appAccessRevoked: true
+  });
+}
+
 async function changeParticipantStatus(req, env, session) {
   const role = await roleFor(env, session.uid);
   if (!["super_admin", "registration_admin", "event_admin"].includes(role)) {
@@ -684,6 +852,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
       }
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}
+      if(path==="/admin/participants/delete"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await deleteAdminParticipant(req,env,s));}
       if(path==="/admin/circles/eligible"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listCircleEligibleParticipants(req,env,s));}
       if(path==="/admin/circles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminCircles(env,s));}
       if(path==="/admin/circles"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminCircle(req,env,s));}
