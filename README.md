@@ -27,6 +27,13 @@ This repository is configured as a reusable starting point. Each organization sh
 | Static hosting | Firebase Hosting |
 | CI | GitHub Actions |
 
+## Guides
+
+- [Arabic quick start and first Super Admin setup](docs/QUICK-START-AR.md)
+- [First Super Admin bootstrap details](docs/ADMIN-BOOTSTRAP.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Database schema](docs/DATABASE-SCHEMA.md)
+
 ## Before you begin
 
 You need:
