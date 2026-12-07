@@ -556,7 +556,7 @@ async function listSupportUsers(req, env, session) {
   }
   const url = new URL(req.url);
   const search = (url.searchParams.get("search") || "").trim().slice(0, 80);
-  const clauses = ["p.event_id=?", "i.registration_state='active'"];
+  const clauses = ["p.event_id=?", "i.registration_state='active'", "NOT EXISTS (SELECT 1 FROM admin_roles ar WHERE ar.uid=p.uid AND ar.event_id=p.event_id AND ar.is_active=1)"];
   const params = [eventId(env)];
   if (search) {
     clauses.push("(instr(lower(p.full_name),lower(?))>0 OR instr(lower(p.username),lower(?))>0)");
@@ -635,14 +635,16 @@ async function changeAdminRole(req, env, session) {
       "SELECT role,is_active AS isActive FROM admin_roles WHERE uid=? AND event_id=?"
     ).bind(uid, eventId(env)).first();
     if (!target || Number(target.isActive) !== 1) return reply({ error: "ADMIN_NOT_FOUND", message: "هذا المستخدم ليس مشرفاً نشطاً." }, 404);
-    if (target.role === "super_admin") {
-      const activeSuperAdmins = await env.AUTH_DB.prepare("SELECT COUNT(*) AS total FROM admin_roles WHERE event_id=? AND role='super_admin' AND is_active=1").bind(eventId(env)).first();
-      if (Number(activeSuperAdmins?.total || 0) <= 1) return reply({ error: "LAST_SUPER_ADMIN", message: "لا يمكن سحب صلاحية آخر Super Admin نشط." }, 409);
+    const revoke = await env.AUTH_DB.prepare(
+      "UPDATE admin_roles SET is_active=0 WHERE uid=? AND event_id=? AND is_active=1 " +
+      "AND (role<>'super_admin' OR (SELECT COUNT(*) FROM admin_roles WHERE event_id=? AND role='super_admin' AND is_active=1)>1)"
+    ).bind(uid, eventId(env), eventId(env)).run();
+    if (Number(revoke?.meta?.changes || 0) !== 1) {
+      return reply({ error: target.role === "super_admin" ? "LAST_SUPER_ADMIN" : "ADMIN_NOT_FOUND", message: target.role === "super_admin" ? "لا يمكن سحب صلاحية آخر Super Admin نشط." : "تعذر سحب الصلاحية. حدّث القائمة وحاول مرة أخرى." }, 409);
     }
-    await env.AUTH_DB.batch([
-      env.AUTH_DB.prepare("UPDATE admin_roles SET is_active=0 WHERE uid=? AND event_id=?").bind(uid, eventId(env)),
-      env.AUTH_DB.prepare("INSERT INTO admin_role_audit (event_id,target_uid,role,action,actor,reason,created_at) VALUES (?,?,?,'revoked',?,?,?)").bind(eventId(env), uid, target.role, session.uid, "سحب الصلاحية من لوحة الأدمن الرئيسي", now)
-    ]);
+    await env.AUTH_DB.prepare(
+      "INSERT INTO admin_role_audit (event_id,target_uid,role,action,actor,reason,created_at) VALUES (?,?,?,'revoked',?,?,?)"
+    ).bind(eventId(env), uid, target.role, session.uid, "سحب الصلاحية من لوحة الأدمن الرئيسي", now).run();
     return reply({ ok: true });
   }
   return reply({ error: "INVALID_ACTION", message: "الإجراء غير صالح." }, 400);
