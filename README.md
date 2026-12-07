@@ -160,12 +160,6 @@ The Worker URL and `APP_ORIGINS` must match your deployment. If you add a custom
 
 
 
-```bash
-VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
-```
-
-The Worker URL and `APP_ORIGINS` must match your deployment. If you add a custom domain, add its exact origin to `APP_ORIGINS` and redeploy the Worker.
-
 ## 6. Deploy Firestore rules and the website
 
 Login to Firebase CLI and deploy the rules:
@@ -191,7 +185,7 @@ Every fresh installation can create the same starter administrator through the g
 
 These credentials are intentionally common and visible in this public repository because this starter project requests a fixed default. Anyone who can read the repository can know them. Change the password before sharing the deployed website with participants. Do not use this default on an internet-facing event without changing it.
 
-1. Before deploying the Worker, add the private `INITIAL_ADMIN_SETUP_KEY` Worker secret in Step 5. Generate a random value with `openssl rand -hex 32`, enter that value into Wrangler, and keep a copy for the one-time setup command. Never commit this setup key.
+1. Confirm that `INITIAL_ADMIN_SETUP_KEY` was added in Step 5 and keep its value privately for this one-time setup command. Never commit the setup key.
 2. Complete the Worker and Hosting deployment steps above. Set the **new installation's** Worker URL in `.env.production` as `VITE_API_BASE_URL`.
 3. From Cloud Shell at the repository root, run:
 
