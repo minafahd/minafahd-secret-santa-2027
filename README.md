@@ -11,7 +11,8 @@ This repository is configured as a reusable starting point. Each organization sh
 - Separate participant circles for boys and girls.
 - Secure draw generation, admin preview, pre-publication swaps, and explicit draw publication.
 - Secret pair chats after publication, with an admin moderation view and messages sent as **Santa**.
-- Role-based administration: Super Admin, Event Admin, Registration Admin, Circle Admin, and Chat Moderator.
+- Role-based administration: multiple Super Admins, Event Admin, Registration Admin, Circle Admin, Chat Moderator, and a limited Support Admin.
+- First-install Super Admin bootstrap with the default username `superadmin` and the public starter password documented below.
 - Participant self-service password change and admin-assisted temporary password reset (the latter requires optional Firebase Admin credentials).
 - Progressive Web App shell and responsive Arabic RTL UI.
 
@@ -30,7 +31,7 @@ This repository is configured as a reusable starting point. Each organization sh
 ## Guides
 
 - [Arabic quick start and first Super Admin setup](docs/QUICK-START-AR.md)
-- [First Super Admin bootstrap details](docs/ADMIN-BOOTSTRAP.md)
+- [First Super Admin bootstrap and default credentials](docs/ADMIN-BOOTSTRAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Database schema](docs/DATABASE-SCHEMA.md)
 
@@ -135,6 +136,10 @@ openssl rand -base64 32
 npx wrangler secret put INDEX_PEPPER
 openssl rand -base64 32
 npx wrangler secret put SESSION_ENCRYPTION_KEY
+
+# Generate a one-time setup key, then add it as a Worker secret.
+openssl rand -hex 32
+npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
 ```
 
 Paste the generated random values into the corresponding Wrangler prompts. Keep the two generated values different and store them in your organization's secure password/secrets manager. Losing either key can prevent the Worker from reading its private D1 identity/session data.
@@ -170,31 +175,30 @@ Open the Firebase Hosting URL and verify that the landing page loads. Test regis
 
 ## 7. Create the first Super Admin
 
-There is intentionally **no public "make me an admin" button or API**. The first Super Admin is granted directly in D1 by the trusted project owner. After that, the Super Admin can grant and revoke the other admin roles through the website.
+Every fresh installation can create the same starter administrator through the guided setup command. This is a one-time owner action, not a public self-promotion API.
 
-1. Open your newly deployed website.
-2. Register the owner account using the normal registration form. Save the username and password in a password manager. Do not send passwords through GitHub, chat, screenshots, or source files.
-3. Complete the registration. The account initially appears as pending.
-4. In Cloud Shell or a terminal with Wrangler logged in to the same Cloudflare account, run:
+**Published starter login:**
+- Username: `superadmin`
+- Password: `admin12345678`
+
+These credentials are intentionally common and visible in this public repository because this starter project requests a fixed default. Anyone who can read the repository can know them. Change the password before sharing the deployed website with participants. Do not use this default on an internet-facing event without changing it.
+
+1. Before deploying the Worker, add the private `INITIAL_ADMIN_SETUP_KEY` Worker secret in Step 5. Generate a random value with `openssl rand -hex 32`, enter that value into Wrangler, and keep a copy for the one-time setup command. Never commit this setup key.
+2. Complete the Worker and Hosting deployment steps above. Set the **new installation's** Worker URL in `.env.production` as `VITE_API_BASE_URL`.
+3. From Cloud Shell at the repository root, run:
 
    ```bash
-   bash scripts/bootstrap-super-admin.sh
+   npm run bootstrap:admin
    ```
 
-5. Enter the D1 database name, the event ID, and the registered username when prompted.
-6. Review the final D1 query result. It should show the owner username, `approved`, `super_admin`, and `is_active = 1`.
-7. Sign out of the website and sign in again. The account should open the admin dashboard.
+4. Enter the setup key and the first administrator's profile details when prompted. The command creates the Firebase Authentication account and profile using the documented starter login.
+5. The command then starts `scripts/bootstrap-super-admin.sh`. Enter the new D1 database name, the same event ID configured in `wrangler.toml`, and `superadmin`.
+6. Confirm that the final D1 result shows `approved`, `super_admin`, and `is_active = 1`.
+7. Sign in with the starter login. You may keep the password or change it from **تغيير كلمة المرور**. Strongly recommended: change it before publishing the site link publicly.
 
-The bootstrap script:
-- only selects an active account that already exists in this event's registration index;
-- approves that account in the private D1 registration index;
-- creates the first Super Admin only when the event has no active Super Admin;
-- writes an audit record;
-- does not ask for, read, or store the account password.
+The Worker reserves the `superadmin` username for the setup script. The setup key is required to create it, and the Worker refuses to bootstrap it if an active Super Admin already exists. The D1 promotion step writes an audit record. Run this flow only against a new installation with its own Firebase project, Worker, and D1 database.
 
-If the final query returns no matching user, complete registration first and verify the username and event ID. If an active Super Admin already exists, the script deliberately refuses to create a second first-admin account.
-
-See [docs/ADMIN-BOOTSTRAP.md](docs/ADMIN-BOOTSTRAP.md) for details.
+For an existing installation with an already registered owner, the lower-level `bash scripts/bootstrap-super-admin.sh` command remains available. See [docs/ADMIN-BOOTSTRAP.md](docs/ADMIN-BOOTSTRAP.md).
 
 ## 8. Manage additional administrators
 
@@ -207,6 +211,7 @@ After signing in as Super Admin, open **Admin Dashboard → Admin Management** a
 | Registration Admin | Participant registration review |
 | Circle Admin | Circles and draw preparation |
 | Chat Moderator | Read and respond to published Secret Santa chats |
+| Support Admin | Search basic participant identity details and reset participant passwords only |
 
 Do not promote someone unless they are trusted to access the data allowed by their role. Chat Moderators and Event Admins can read the participant conversations after a draw is published.
 
