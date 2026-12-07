@@ -17,6 +17,7 @@ migrations_dir = "migrations"
 
 # Required Worker secrets (never commit them):
 # FIREBASE_API_KEY
+# INITIAL_ADMIN_SETUP_KEY (one-time reserved superadmin account creation)
 # INDEX_PEPPER
 # SESSION_ENCRYPTION_KEY
 #
