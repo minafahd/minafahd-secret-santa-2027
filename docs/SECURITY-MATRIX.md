@@ -4,19 +4,19 @@ The Worker is the security boundary. Frontend visibility alone is not an authori
 
 | Capability | Participant | Support Admin | Registration Admin | Circle Admin | Chat Moderator | Event Admin | Super Admin |
 |---|---|---|---|---|---|---|
-| Read own profile | Yes | Yes | Yes | Yes | Yes | Yes |
-| Review registrations | No | Yes | No | No | Yes | Yes |
-| Approve/reject/suspend participants | No | Yes | No | No | Yes | Yes |
+| Read own profile | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Review registrations | No | No | Yes | No | No | Yes | Yes |
+| Approve/reject/suspend participants | No | No | Yes | No | No | Yes | Yes |
 | Reset a participant password | No | Yes | Yes | No | No | Yes | Yes |
-| Delete participants (subject to draw protections) | No | Yes | No | No | Yes | Yes |
-| Manage circles and members | No | No | Yes | No | Yes | Yes |
-| Generate, preview, and swap draw | No | No | Yes | No | Yes | Yes |
-| Publish draw | No | No | Yes | No | Yes | Yes |
+| Delete participants (subject to draw protections) | No | No | Yes | No | No | Yes | Yes |
+| Manage circles and members | No | No | No | Yes | No | Yes | Yes |
+| Generate, preview, and swap draw | No | No | No | Yes | No | Yes | Yes |
+| Publish draw | No | No | No | Yes | No | Yes | Yes |
 | Read own outgoing assignment after publication | Yes | No | No | No | No | No |
 | Read/send in own published pair chat | Own pair only | No | No | No | Admin chat view | Admin chat view |
-| Read published participant chats | No | No | No | Yes | Yes | Yes |
-| Send a message as Santa | No | No | No | Yes | Yes | Yes |
-| Grant/revoke admin roles | No | No | No | No | No | Yes |
+| Read published participant chats | No | No | No | No | Yes | Yes | Yes |
+| Send a message as Santa | No | No | No | No | Yes | Yes | Yes |
+| Grant/revoke admin roles | No | No | No | No | No | No | Yes |
 
 ## Important implementation notes
 
@@ -32,4 +32,4 @@ The Worker is the security boundary. Frontend visibility alone is not an authori
 - The Worker validates the opaque application session using D1 and refreshes the encrypted Firebase token bundle when needed. Firebase tokens are not returned to the browser.
 - Firestore rules restrict client profile access and deny access to other collections.
 - Admin role grants/revocations and participant status changes are written to their respective audit tables.
-- Never place service-account credentials, Firebase tokens, Cloudflare secrets, or passwords in browser code or Git.
+- Never place service-account credentials, Firebase tokens, Cloudflare secrets, or private user passwords in browser code or Git. The documented starter password is a deliberate public exception and must be changed before participants use the site.
