@@ -12,7 +12,7 @@ The Worker is the security boundary. Frontend visibility alone is not an authori
 | Manage circles and members | No | No | No | Yes | No | Yes | Yes |
 | Generate, preview, and swap draw | No | No | No | Yes | No | Yes | Yes |
 | Publish draw | No | No | No | Yes | No | Yes | Yes |
-| Read own outgoing assignment after publication | Yes | No | No | No | No | No |
+| Read own outgoing assignment after publication | Yes | No | No | No | No | No | No |
 | Read/send in own published pair chat | Own pair only | No | No | No | Admin chat view | Admin chat view |
 | Read published participant chats | No | No | No | No | Yes | Yes | Yes |
 | Send a message as Santa | No | No | No | No | Yes | Yes | Yes |
