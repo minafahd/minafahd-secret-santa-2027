@@ -2,12 +2,12 @@
 
 The Worker is the security boundary. Frontend visibility alone is not an authorization control.
 
-| Capability | Participant | Registration Admin | Circle Admin | Chat Moderator | Event Admin | Super Admin |
+| Capability | Participant | Support Admin | Registration Admin | Circle Admin | Chat Moderator | Event Admin | Super Admin |
 |---|---|---|---|---|---|---|
 | Read own profile | Yes | Yes | Yes | Yes | Yes | Yes |
 | Review registrations | No | Yes | No | No | Yes | Yes |
 | Approve/reject/suspend participants | No | Yes | No | No | Yes | Yes |
-| Reset a participant password | No | Yes | No | No | Yes | Yes |
+| Reset a participant password | No | Yes | Yes | No | No | Yes | Yes |
 | Delete participants (subject to draw protections) | No | Yes | No | No | Yes | Yes |
 | Manage circles and members | No | No | Yes | No | Yes | Yes |
 | Generate, preview, and swap draw | No | No | Yes | No | Yes | Yes |
@@ -20,7 +20,10 @@ The Worker is the security boundary. Frontend visibility alone is not an authori
 
 ## Important implementation notes
 
-- The first Super Admin is bootstrapped by the trusted owner with `scripts/bootstrap-super-admin.sh`; no public self-promotion endpoint exists.
+- The first Super Admin is created by the trusted owner with `npm run bootstrap:admin`; registration of reserved `superadmin` requires the private Worker setup secret. No public self-promotion endpoint exists.
+- The starter credentials `superadmin` / `admin12345678` are public by design in this starter repo; change the password before inviting participants.
+- Multiple Super Admins may exist. A Super Admin cannot revoke their own role, and the Worker blocks revoking the last active Super Admin.
+- Support Admin can only search limited participant identifiers and reset participant passwords; it cannot reset administrator accounts or manage any other feature.
 - Additional roles are granted from Admin Dashboard → Admin Management, by a Super Admin only.
 - Circle Admin, Event Admin, and Super Admin can access the admin draw preview. Treat this as highly sensitive data.
 - Participant result and chat APIs require a published circle. Participants only receive their own outgoing recipient.
