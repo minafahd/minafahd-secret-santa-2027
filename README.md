@@ -128,7 +128,19 @@ Edit `wrangler.toml`:
 - `APP_ORIGINS`: comma-separated exact browser origins, normally `https://YOUR_PROJECT_ID.web.app,https://YOUR_PROJECT_ID.firebaseapp.com`
 - D1 name and ID as described above
 
-Add the required secrets. Wrangler prompts for each value; use values from your own Firebase project and generate two different random values:
+Deploy the Worker once:
+
+```bash
+npm run worker:deploy
+```
+
+Wrangler prints the Worker URL. Set that URL in `.env.production` (create it from `.env.example`):
+
+```bash
+VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
+```
+
+Now add the Worker secrets. Each `wrangler secret put` creates and deploys a new Worker version, so the Worker must exist first. Wrangler prompts for each value:
 
 ```bash
 npx wrangler secret put FIREBASE_API_KEY
@@ -137,20 +149,16 @@ npx wrangler secret put INDEX_PEPPER
 openssl rand -base64 32
 npx wrangler secret put SESSION_ENCRYPTION_KEY
 
-# Generate a one-time setup key, then add it as a Worker secret.
+# Generate a private one-time setup key and keep a copy for the admin bootstrap command.
 openssl rand -hex 32
 npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
 ```
 
-Paste the generated random values into the corresponding Wrangler prompts. Keep the two generated values different and store them in your organization's secure password/secrets manager. Losing either key can prevent the Worker from reading its private D1 identity/session data.
+Use values from your own Firebase project. Keep the two encryption/index keys different and store all generated secrets securely. Losing either key can prevent the Worker from reading its private D1 identity/session data. The setup key must be kept privately so you can enter it once when creating the first Super Admin.
 
-Deploy the Worker:
+The Worker URL and `APP_ORIGINS` must match your deployment. If you add a custom domain, add its exact origin to `APP_ORIGINS` and redeploy the Worker.
 
-```bash
-npm run worker:deploy
-```
 
-Wrangler prints the Worker URL. Set that URL in `.env.production` (create it from `.env.example`):
 
 ```bash
 VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
