@@ -16,4 +16,5 @@ jobs:
       - run: node --check worker/src/index.js
       - run: bash -n scripts/bootstrap-super-admin.sh
       - run: node --check scripts/bootstrap-super-admin.mjs
+      - run: python3 scripts/test-migration-0007.py
       - run: npm run build
