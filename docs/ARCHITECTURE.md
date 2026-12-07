@@ -41,8 +41,10 @@ The event ID in `wrangler.toml` must match the event ID condition in `firestore.
 
 ## Admin trust model
 
-- The first Super Admin is assigned by the trusted owner using `scripts/bootstrap-super-admin.sh` and remote D1.
-- Additional roles are assigned through the Admin Dashboard by a Super Admin.
+- The first Super Admin is created by `npm run bootstrap:admin`: the reserved `superadmin` registration requires the private `INITIAL_ADMIN_SETUP_KEY`, then the trusted owner promotes it through remote D1.
+- The public starter password is `admin12345678`; it is intentionally common and must be changed before inviting participants.
+- Additional Super Admins and scoped roles are assigned through the Admin Dashboard by a Super Admin. The last active Super Admin cannot be revoked.
+- `support_admin` can search a limited participant identity list and reset participant passwords only; it cannot manage registration decisions, circles, chats, or roles.
 - There is no public self-promotion endpoint.
 - Role changes are recorded in `admin_role_audit`.
 
