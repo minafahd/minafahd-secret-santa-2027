@@ -1,7 +1,7 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
 const SESSION_KEY = "secretSanta2027Session";
 
-export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
+export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin" | "support_admin";
 export type RegistrationStatus = "incomplete" | "pending" | "approved" | "rejected" | "suspended";
 export type AdminParticipantStatus = Exclude<RegistrationStatus, "incomplete">;
 
@@ -68,6 +68,13 @@ export type AdminCircleAssignment = {
   receiverUsername: string;
   receiverName: string;
 };
+export type SupportUser = {
+  uid: string;
+  username: string;
+  fullName: string;
+  registrationStatus: AdminParticipantStatus;
+};
+
 export type AdminRoleEntry = {
   uid: string;
   username: string;
@@ -257,10 +264,15 @@ export async function getAdminRoleUsers(search = "", status: "all" | AdminPartic
   return request<{ ok: boolean; users: AdminRoleUser[] }>("/admin/roles/users?" + params.toString());
 }
 
+export async function getSupportUsers(search = ""): Promise<{ ok: boolean; users: SupportUser[] }> {
+  const params = new URLSearchParams({ search });
+  return request<{ ok: boolean; users: SupportUser[] }>("/admin/support/users?" + params.toString());
+}
+
 export async function changeAdminRole(data: {
   action: "grant" | "revoke";
   username?: string;
-  role?: "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator";
+  role?: "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "support_admin";
   uid?: string;
 }): Promise<{ ok: boolean; admin?: AdminRoleEntry }> {
   return request<{ ok: boolean; admin?: AdminRoleEntry }>("/admin/roles", {
