@@ -83,31 +83,11 @@ npx wrangler d1 create secret-santa-auth
 npx wrangler d1 migrations apply secret-santa-auth --remote
 ```
 
-أضف API Key الخاص بـ Firebase كـ Worker Secret:
-
-```bash
-npx wrangler secret put FIREBASE_API_KEY
-```
-
-ولّد قيمتين عشوائيتين مختلفتين، كل واحدة على حدة:
-
-```bash
-openssl rand -base64 32
-npx wrangler secret put INDEX_PEPPER
-
-openssl rand -base64 32
-npx wrangler secret put SESSION_ENCRYPTION_KEY
-
-# Generate a private one-time bootstrap key, then store it as a Worker secret.
-openssl rand -hex 32
-npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
-```
-
-انسخ كل قيمة مولدة إلى طلب Wrangler المقابل. احتفظ بنسخة آمنة؛ لا تضع الأسرار داخل GitHub أو ملفات الواجهة.
+سنضيف أسرار Worker بعد نشره لأول مرة؛ لأن أمر `wrangler secret put` ينشئ إصدارًا جديدًا وينشره فورًا.
 
 ## 6. نشر الـ Worker والموقع
 
-انشر الـ Worker:
+انشر الـ Worker أول مرة:
 
 ```bash
 npm run worker:deploy
@@ -118,6 +98,23 @@ npm run worker:deploy
 ```bash
 VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
 ```
+
+أضف أسرار Worker الآن. لكل أمر سيطلب Wrangler القيمة ويقوم بنشر نسخة جديدة من Worker:
+
+```bash
+npx wrangler secret put FIREBASE_API_KEY
+openssl rand -base64 32
+npx wrangler secret put INDEX_PEPPER
+
+openssl rand -base64 32
+npx wrangler secret put SESSION_ENCRYPTION_KEY
+
+# احتفظ بنسخة من القيمة لاستخدامها في npm run bootstrap:admin
+openssl rand -hex 32
+npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
+```
+
+احتفظ بالأسرار في مكان آمن ولا ترفعها إلى GitHub.
 
 ثم انشر قواعد Firestore وابنِ الواجهة وانشرها:
 
