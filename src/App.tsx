@@ -6,10 +6,10 @@ import {
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus, deleteAdminParticipant,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
-  getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
+  getAdminRoleUsers, getSupportUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage, resetAdminParticipantPassword, changeOwnPassword,
   getAdminChatThreads, getAdminChatMessages, sendAdminChatMessage,
-  type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
+  type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary, type SupportUser,
   type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
   type SecretChatThread, type SecretChatMessage, type AdminChatThread
 } from "./lib/api";
@@ -62,8 +62,9 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   const canSeeParticipants = ["super_admin", "event_admin", "registration_admin"].includes(role);
   const canSeeCircles = ["super_admin", "event_admin", "circle_admin"].includes(role);
   const canSeeChats = ["super_admin", "event_admin", "chat_moderator"].includes(role);
+  const canSeeSupport = ["super_admin", "support_admin"].includes(role);
   const isSuperAdmin = role === "super_admin";
-  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : "chats");
+  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats" | "support">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : canSeeChats ? "chats" : canSeeSupport ? "support" : "admins");
   const [items, setItems] = useState<AdminParticipant[]>([]);
   const [summary, setSummary] = useState<AdminParticipantSummary>({
     total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
@@ -185,7 +186,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         <div>
           <p className="text-sm font-bold text-forest">إدارة الحدث</p>
           <h1 className="mt-1 text-3xl font-black text-navy">لوحة الإدارة</h1>
-          <p className="mt-2 text-sm text-slate-500">إدارة طلبات الاشتراك والدوائر والقرعة والمحادثات.</p>
+          <p className="mt-2 text-sm text-slate-500">{role === "support_admin" ? "مساعدة المشاركين في مشاكل الدخول وكلمات المرور." : "إدارة طلبات الاشتراك والدوائر والقرعة والمحادثات."}</p>
         </div>
         <button className="secondary-button" type="button" onClick={onBack}>العودة لحسابي</button>
       </div>
@@ -218,10 +219,11 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         {canSeeParticipants && <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>المشاركون والتسجيلات</button>}
         {canSeeCircles && <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>}
         {canSeeChats && <button type="button" className={activeTab === "chats" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("chats")}>المحادثات</button>}
+        {canSeeSupport && <button type="button" className={activeTab === "support" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("support")}>مساعدة المستخدمين</button>}
         {isSuperAdmin && <button type="button" className={activeTab === "admins" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("admins")}>إدارة المشرفين</button>}
       </div>
 
-      {activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
+      {activeTab === "support" && canSeeSupport ? <SupportPanel /> : activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
         <div className="admin-stats">
           {statCards.map(card => <div className="admin-stat" key={card.key}>
             <span>{card.label}</span>
@@ -309,7 +311,8 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
 
 function AdminRoles({ currentUid }: { currentUid: string }) {
   const [users, setUsers] = useState<AdminRoleUser[]>([]);
-  const [roleSelections, setRoleSelections] = useState<Record<string, "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator">>({});
+  type AssignableRole = "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "support_admin";
+  const [roleSelections, setRoleSelections] = useState<Record<string, AssignableRole>>({});
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("all");
@@ -331,7 +334,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }, [search, statusFilter, refresh]);
 
   async function assignRole(user: AdminRoleUser) {
-    const currentAssignableRole = user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin";
+    const currentAssignableRole: AssignableRole = user.isActive && user.role && ["super_admin", "event_admin", "registration_admin", "circle_admin", "chat_moderator", "support_admin"].includes(user.role) ? user.role as AssignableRole : "event_admin";
     const nextRole = roleSelections[user.uid] || currentAssignableRole;
     if (user.registrationStatus !== "approved") {
       setError("لا يمكن منح صلاحية إدارية إلا لمستخدم تم قبول اشتراكه.");
@@ -348,7 +351,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }
 
   async function revokeRole(user: AdminRoleUser) {
-    if (!user.role || !user.isActive || user.role === "super_admin" || user.uid === currentUid) return;
+    if (!user.role || !user.isActive || user.uid === currentUid) return;
     if (!window.confirm("هل تريد سحب صلاحية الإدارة من " + user.fullName + "؟")) return;
     setWorkingUid(user.uid); setError(""); setNotice("");
     try {
@@ -360,7 +363,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
     } finally { setWorkingUid(""); }
   }
 
-  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value === "chat_moderator" ? "مسؤول المحادثات" : value || "مشارك بدون صلاحية إدارية";
+  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value === "chat_moderator" ? "مسؤول المحادثات" : value === "support_admin" ? "مساعدة المستخدمين وكلمات المرور" : value || "مشارك بدون صلاحية إدارية";
 
   return <div className="admin-page">
     <div className="admin-table-header"><div><h2>اختيار المشرفين من المستخدمين</h2><p className="mt-1 text-sm text-slate-500">كل الحسابات المسجلة تظهر هنا. اختر مسؤولية المستخدم من نفس الصف؛ منح الصلاحيات متاح للحسابات المقبولة فقط.</p></div><span>{users.length} مستخدم</span></div>
@@ -390,17 +393,19 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
               <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
               <td>{roleName(user.isActive ? user.role : null)}</td>
               <td>
-                <select className="role-row-select" value={roleSelections[user.uid] || (user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" }))}>
+                <select className="role-row-select" value={roleSelections[user.uid] || (user.isActive && user.role && ["super_admin", "event_admin", "registration_admin", "circle_admin", "chat_moderator", "support_admin"].includes(user.role) ? user.role as AssignableRole : "event_admin")} disabled={(user.role === "super_admin" && user.isActive) || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as AssignableRole }))}>
                   <option value="event_admin">مساعد إدارة الحدث</option>
                   <option value="registration_admin">إدارة التسجيلات</option>
                   <option value="circle_admin">إدارة الدوائر والقرعة</option>
                   <option value="chat_moderator">مسؤول المحادثات</option>
+                  <option value="support_admin">مساعدة المستخدمين وكلمات المرور</option>
+                  <option value="super_admin">Super Admin إضافي</option>
                 </select>
               </td>
               <td>
                 <div className="admin-actions">
-                  {user.role !== "super_admin" && user.uid !== currentUid && <button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid || user.registrationStatus !== "approved"} onClick={() => void assignRole(user)}>{workingUid === user.uid ? "حفظ..." : user.isActive ? "حفظ المسؤولية" : "تعيينه كمشرف"}</button>}
-                  {user.role && user.role !== "super_admin" && user.isActive && user.uid !== currentUid && <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === user.uid} onClick={() => void revokeRole(user)}>سحب</button>}
+                  {!(user.role === "super_admin" && user.isActive) && user.uid !== currentUid && <button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid || user.registrationStatus !== "approved"} onClick={() => void assignRole(user)}>{workingUid === user.uid ? "حفظ..." : user.isActive ? "حفظ المسؤولية" : "تعيينه كمشرف"}</button>}
+                  {user.role && user.isActive && user.uid !== currentUid && <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === user.uid} onClick={() => void revokeRole(user)}>سحب</button>}
                   {user.registrationStatus !== "approved" && <small>بعد الموافقة يمكن تعيينه</small>}
                   {user.role === "super_admin" && <small>صلاحية محمية</small>}
                 </div>
@@ -409,7 +414,87 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
         </tbody>
       </table>
     </div>
-    <p className="circle-helper">مسؤول المحادثات يستطيع مراجعة المحادثات والرد باسم بابانويل. مساعد إدارة الحدث يستطيع إدارة التسجيلات والدوائر والقرعة والمحادثات. لا يمكن ترقية أي مستخدم إلى أدمن رئيسي أو سحب صلاحيتك الحالية من هذه الشاشة.</p>
+    <p className="circle-helper">يمكن منح Super Admin إضافي أو تعيين مسؤول دعم محدود لإعادة تعيين كلمات مرور المشاركين. لا يمكن سحب صلاحيتك الحالية، ولا يمكن سحب صلاحية آخر Super Admin نشط.</p>
+  </div>;
+}
+
+function SupportPanel() {
+  const [users, setUsers] = useState<SupportUser[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [workingUid, setWorkingUid] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [resetDetails, setResetDetails] = useState<{ fullName: string; password: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    getSupportUsers(search)
+      .then(result => { if (active) setUsers(result.users || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المستخدمين."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [search]);
+
+  async function resetPassword(user: SupportUser) {
+    if (!window.confirm("سيتم إنشاء كلمة مرور مؤقتة جديدة لـ " + user.fullName + " وإغلاق جلساته الحالية. شارك كلمة المرور معه بشكل خاص. هل تريد المتابعة؟")) return;
+    setWorkingUid(user.uid);
+    setError("");
+    setNotice("");
+    try {
+      const result = await resetAdminParticipantPassword(user.uid);
+      setResetDetails({ fullName: result.participant.fullName, password: result.temporaryPassword });
+      setNotice("تم إنشاء كلمة مرور مؤقتة للحساب.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إعادة تعيين كلمة المرور.");
+    } finally {
+      setWorkingUid("");
+    }
+  }
+
+  return <div className="admin-page">
+    <div className="admin-table-header">
+      <div><h2>مساعدة المستخدمين</h2><p className="mt-1 text-sm text-slate-500">ابحث عن المشارك وأنشئ كلمة مرور مؤقتة عند الحاجة. لا يستطيع مسؤول الدعم تغيير صلاحيات أو بيانات الحساب.</p></div>
+      <span>{users.length} نتيجة</span>
+    </div>
+    <form className="admin-filters" onSubmit={event => { event.preventDefault(); setSearch(searchInput.trim()); }}>
+      <label className="admin-search"><span>بحث بالاسم أو اسم المستخدم</span><input value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="اكتب الاسم أو اسم المستخدم"/></label>
+      <button className="primary-button admin-search-button" type="submit">بحث</button>
+      <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); }}>عرض الكل</button>
+    </form>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
+    <div className="admin-table-wrap">
+      <table className="admin-table">
+        <thead><tr><th>المشارك</th><th>حالة الاشتراك</th><th>الإجراء</th></tr></thead>
+        <tbody>
+          {loading ? <tr><td colSpan={3} className="admin-empty">جاري تحميل المستخدمين...</td></tr> :
+            users.length === 0 ? <tr><td colSpan={3} className="admin-empty">لا توجد نتائج مطابقة.</td></tr> :
+            users.map(user => <tr key={user.uid}>
+              <td><b>{user.fullName}</b><small dir="ltr">@{user.username}</small></td>
+              <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
+              <td><button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid} onClick={() => void resetPassword(user)}>{workingUid === user.uid ? "جاري الإنشاء..." : "إعادة تعيين كلمة المرور"}</button></td>
+            </tr>)}
+        </tbody>
+      </table>
+    </div>
+    {resetDetails && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="support-reset-title">
+      <div className="auth-card w-full max-w-md">
+        <div className="auth-heading"><div className="feature-icon"><KeyRound size={22}/></div><h2 id="support-reset-title">كلمة المرور المؤقتة</h2><p>تم تغيير كلمة مرور {resetDetails.fullName}. انسخها وأرسلها له بشكل خاص.</p></div>
+        <input className="form-input text-center font-bold tracking-wider" dir="ltr" value={resetDetails.password} readOnly onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}/>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="secondary-button" type="button" onClick={() => setResetDetails(null)}>إغلاق</button>
+          <button className="primary-button" type="button" onClick={() => {
+            if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(resetDetails.password).then(() => setNotice("تم نسخ كلمة المرور المؤقتة.")).catch(() => setNotice("حدد كلمة المرور وانسخها يدويًا."));
+            else setNotice("حدد كلمة المرور وانسخها يدويًا.");
+          }}>نسخ كلمة المرور</button>
+        </div>
+        <p className="circle-helper mt-3">لن تظهر كلمة المرور مرة أخرى بعد إغلاق هذه النافذة. يستطيع المشارك تغييرها بعد الدخول.</p>
+      </div>
+    </div>}
   </div>;
 }
 
