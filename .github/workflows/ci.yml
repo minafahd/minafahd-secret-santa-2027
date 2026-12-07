@@ -15,4 +15,5 @@ jobs:
       - run: npm run typecheck
       - run: node --check worker/src/index.js
       - run: bash -n scripts/bootstrap-super-admin.sh
+      - run: node --check scripts/bootstrap-super-admin.mjs
       - run: npm run build
