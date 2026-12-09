@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { webcrypto, generateKeyPairSync, randomBytes } from "node:crypto";
 
-globalThis.crypto = webcrypto;
 const { buildWebPushRequest } = await import("../worker/src/webpush.js");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
