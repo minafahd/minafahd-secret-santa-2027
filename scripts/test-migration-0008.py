@@ -82,10 +82,12 @@ db.execute(
     "INSERT INTO event_announcements(id,event_id,author_uid,title,body,created_at) VALUES(?,?,?,?,?,?)",
     ("announcement-1", "demo", "owner", "Welcome", "Event information", 10),
 )
-db.execute(
+db.executemany(
     "INSERT INTO notifications(id,event_id,uid,announcement_id,type,title,body,href,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-    ("notice-1", "demo", "participant", "announcement-1", "announcement", "Welcome", "Event information", "/", 10),
-    ("notice-2", "demo", "participant", None, "chat_message", "Chat", "New message", "/", 11),
+    [
+        ("notice-1", "demo", "participant", "announcement-1", "announcement", "Welcome", "Event information", "/", 10),
+        ("notice-2", "demo", "participant", None, "chat_message", "Chat", "New message", "/", 11),
+    ],
 )
 db.execute(
     "INSERT INTO push_subscriptions(id,event_id,uid,endpoint,p256dh,auth,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
