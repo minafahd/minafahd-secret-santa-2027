@@ -59,3 +59,11 @@ npx wrangler d1 migrations apply YOUR_D1_DATABASE_NAME --remote
 ```
 
 Do not manually apply the same SQL a second time after Wrangler has recorded its migration.
+
+
+## Migration 0008: notifications and push
+
+- `event_announcements`: administrator-authored announcements for one event.
+- `notifications`: per-user inbox rows, including type, title, body, creation time, and read time. Notification access is scoped to the owner by the Worker.
+- `push_subscriptions`: browser push endpoint and encryption keys associated with one account. The endpoint is unique within an event, and expired endpoints are removed after push provider 404/410 responses.
+- Migration 0008 retires the unused `photo_admin` role while preserving other roles and the `admin_role_audit` history.

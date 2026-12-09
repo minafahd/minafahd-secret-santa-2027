@@ -1,17 +1,19 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
-  Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
+  Gift, ShieldCheck, Users, MessageCircle, Bell, ArrowLeft,
   Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2, GripVertical, KeyRound
 } from "lucide-react";
 import {
   getCurrentParticipant, loginParticipant, logoutParticipant, registerParticipant, getAdminParticipants, updateParticipantStatus, deleteAdminParticipant,
   getAdminCircles, getEligibleCircleParticipants, createAdminCircle, changeAdminCircleMember, drawAdminCircle, getMySecretAssignments,
-  getAdminRoleUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
+  getAdminRoleUsers, getSupportUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage, resetAdminParticipantPassword, changeOwnPassword,
   getAdminChatThreads, getAdminChatMessages, sendAdminChatMessage,
-  type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary,
+  getNotifications, markNotificationRead, markAllNotificationsRead, savePushSubscription, removePushSubscription,
+  createAdminAnnouncement, getAdminAnnouncements, detachCurrentPushSubscription,
+  type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary, type SupportUser,
   type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
-  type SecretChatThread, type SecretChatMessage, type AdminChatThread
+  type SecretChatThread, type SecretChatMessage, type AdminChatThread, type NotificationItem, type AdminAnnouncement
 } from "./lib/api";
 
 type Screen = "home" | "login" | "register" | "admin";
@@ -25,10 +27,283 @@ const features = [
   { icon: Gift, title: "قائمة الأمنيات", desc: "جهّز قائمة الهدايا التي تحبها." },
   { icon: Users, title: "دوائر المشاركة", desc: "دوائر منفصلة للأولاد والبنات." },
   { icon: MessageCircle, title: "المحادثة السرية", desc: "تواصل نصي خاص بعد اعتماد القرعة." },
-  { icon: Camera, title: "Photo Booth", desc: "التقط صوراً واصنع ذكريات الاحتفال." },
-  { icon: Bell, title: "الإشعارات", desc: "تابع موافقات التسجيل وإعلانات الحدث." },
+  { icon: Bell, title: "الإشعارات", desc: "استقبل تحديثات التسجيل والقرعة والرسائل الجديدة وإعلانات الإدارة داخل الموقع أو على المتصفح." },
   { icon: ShieldCheck, title: "الخصوصية", desc: "نتيجة كل مشارك لا تظهر إلا لصاحبها." }
 ];
+
+
+
+const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY || "";
+
+function decodeVapidPublicKey(value: string): ArrayBuffer {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
+  const binary = window.atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
+}
+
+function arrayBufferToBase64Url(value: ArrayBuffer | null): string {
+  if (!value) return "";
+  const bytes = new Uint8Array(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function NotificationCenter({ profile }: { profile: ParticipantProfile }) {
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const [open, setOpen] = useState(false);
+  const [pushReady, setPushReady] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const unreadCount = items.filter(item => !item.readAt).length;
+
+  useEffect(() => {
+    let active = true;
+    const refreshNotifications = async () => {
+      try {
+        const result = await getNotifications();
+        if (active) {
+          setItems(result.notifications || []);
+          setLoadError("");
+        }
+      } catch (reason) {
+        if (active) setLoadError(reason instanceof Error ? reason.message : "تعذر تحميل الإشعارات.");
+      }
+    };
+    void refreshNotifications();
+    const poll = window.setInterval(() => { void refreshNotifications(); }, 30_000);
+
+    const checkPush = async () => {
+      if (!window.isSecureContext || !("serviceWorker" in navigator) ||
+          !("PushManager" in window) || !("Notification" in window)) {
+        if (active) setMessage("إشعارات المتصفح تحتاج HTTPS ومتصفحًا يدعم Push.");
+        return;
+      }
+      if (!VAPID_PUBLIC_KEY) {
+        if (active) setMessage("إشعارات المتصفح غير مفعّلة في إعدادات النسخة المنشورة.");
+        return;
+      }
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (!registration) {
+          if (active) setMessage("خدمة الموقع لم تجهز بعد. حدّث الصفحة ثم حاول مرة أخرى.");
+          return;
+        }
+        const subscription = await registration.pushManager.getSubscription();
+        if (!active) return;
+        setPushReady(true);
+        setPushEnabled(Boolean(subscription));
+        if (subscription) {
+          const json = subscription.toJSON();
+          const p256dh = json.keys?.p256dh || arrayBufferToBase64Url(subscription.getKey("p256dh"));
+          const auth = json.keys?.auth || arrayBufferToBase64Url(subscription.getKey("auth"));
+          if (p256dh && auth) {
+            await savePushSubscription({ endpoint: subscription.endpoint, keys: { p256dh, auth } });
+          }
+        }
+        if (Notification.permission === "denied") {
+          setMessage("إذن إشعارات المتصفح مرفوض من إعدادات المتصفح.");
+        } else {
+          setMessage("");
+        }
+      } catch (reason) {
+        if (active) setMessage(reason instanceof Error ? reason.message : "تعذر فحص إعدادات إشعارات المتصفح.");
+      }
+    };
+    void checkPush();
+
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [profile.uid]);
+
+  async function enablePush() {
+    setBusy(true);
+    setMessage("");
+    try {
+      if (Notification.permission === "denied") {
+        setMessage("اسمح بالإشعارات من إعدادات الموقع في المتصفح أولاً.");
+        return;
+      }
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      if (permission !== "granted") {
+        setMessage("لم يتم منح إذن إشعارات المتصفح.");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidPublicKey(VAPID_PUBLIC_KEY)
+      });
+      const p256dh = arrayBufferToBase64Url(subscription.getKey("p256dh"));
+      const auth = arrayBufferToBase64Url(subscription.getKey("auth"));
+      if (!p256dh || !auth) throw new Error("المتصفح لم يُرجع مفاتيح اشتراك الإشعارات.");
+      await savePushSubscription({ endpoint: subscription.endpoint, keys: { p256dh, auth } });
+      setPushEnabled(true);
+      setMessage("تم تفعيل إشعارات المتصفح على هذا الجهاز.");
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : "تعذر تفعيل إشعارات المتصفح.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disablePush() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription) {
+        await removePushSubscription(subscription.endpoint);
+        await subscription.unsubscribe();
+      }
+      setPushEnabled(false);
+      setMessage("تم إيقاف إشعارات المتصفح على هذا الجهاز.");
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : "تعذر إيقاف إشعارات المتصفح.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openNotification(item: NotificationItem) {
+    if (!item.readAt) {
+      try { await markNotificationRead(item.id); } catch { /* keep the notification visible */ }
+      setItems(current => current.map(value =>
+        value.id === item.id ? { ...value, readAt: Math.floor(Date.now() / 1000) } : value
+      ));
+    }
+    if (item.href && item.href.startsWith("/") && item.href !== "/") window.location.assign(item.href);
+  }
+
+  async function markAllRead() {
+    setBusy(true);
+    try {
+      await markAllNotificationsRead();
+      const now = Math.floor(Date.now() / 1000);
+      setItems(current => current.map(item => ({ ...item, readAt: item.readAt || now })));
+    } catch (reason) {
+      setLoadError(reason instanceof Error ? reason.message : "تعذر تحديث حالة الإشعارات.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="notification-center" dir="rtl">
+    <button
+      className="secondary-button notification-trigger"
+      type="button"
+      aria-label="فتح الإشعارات"
+      aria-expanded={open}
+      onClick={() => setOpen(value => !value)}
+    >
+      <Bell size={17}/>
+      {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+    </button>
+    {open && <div className="notification-dropdown">
+      <div className="notification-dropdown-heading">
+        <div><b>الإشعارات</b><small>{unreadCount} غير مقروء</small></div>
+        <button type="button" onClick={() => void markAllRead()} disabled={!unreadCount || busy}>تحديد الكل كمقروء</button>
+      </div>
+      <div className="notification-list">
+        {loadError && <p className="notification-empty">{loadError}</p>}
+        {!loadError && items.length === 0 && <p className="notification-empty">لا توجد إشعارات حتى الآن.</p>}
+        {items.map(item => <button
+          key={item.id}
+          type="button"
+          className={item.readAt ? "notification-item" : "notification-item notification-item-unread"}
+          onClick={() => void openNotification(item)}
+        >
+          <span className="notification-item-heading"><b>{item.title}</b><time>{new Date(item.createdAt * 1000).toLocaleString("ar-EG")}</time></span>
+          <span className="notification-item-body">{item.body}</span>
+        </button>)}
+      </div>
+      <div className="notification-push-settings">
+        <div><b>إشعارات المتصفح</b><small>{message || (pushEnabled ? "مفعّلة على هذا الجهاز" : "اختيارية، وتعمل حتى عند إغلاق الموقع")}</small></div>
+        {pushEnabled
+          ? <button type="button" className="secondary-button" disabled={busy} onClick={() => void disablePush()}>{busy ? "..." : "إيقاف"}</button>
+          : <button type="button" className="primary-button" disabled={busy || !pushReady || (typeof Notification !== "undefined" && Notification.permission === "denied")} onClick={() => void enablePush()}>{busy ? "..." : "تفعيل"}</button>}
+      </div>
+    </div>}
+  </div>;
+}
+
+function AnnouncementsPanel() {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function loadAnnouncements() {
+    try {
+      const result = await getAdminAnnouncements();
+      setAnnouncements(result.announcements || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر تحميل سجل الإعلانات.");
+    }
+  }
+
+  useEffect(() => { void loadAnnouncements(); }, []);
+
+  async function submitAnnouncement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!window.confirm("سيتم إرسال هذا الإعلان إلى كل الحسابات المقبولة والطلبات المنتظرة. هل تريد المتابعة؟")) return;
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await createAdminAnnouncement(title, body);
+      setNotice("تم إرسال الإعلان وحفظه. عدد المستلمين: " + result.recipientCount +
+        ". محاولات إشعارات المتصفح: " + result.pushAttempts + ".");
+      setTitle("");
+      setBody("");
+      await loadAnnouncements();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إرسال الإعلان.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <section className="announcement-workspace" dir="rtl">
+    <div className="announcement-intro">
+      <h2>إعلانات الحدث</h2>
+      <p>اكتب إعلانًا ليظهر في صندوق الإشعارات داخل حسابات المشاركين، ويصل كإشعار متصفح للأجهزة التي فعّلت Push.</p>
+    </div>
+    <form className="announcement-form" onSubmit={submitAnnouncement}>
+      <label className="field-label"><span>عنوان الإعلان</span>
+        <input className="form-input" value={title} onChange={event => setTitle(event.target.value)} required minLength={4} maxLength={100} placeholder="مثال: موعد الاحتفال" />
+      </label>
+      <label className="field-label"><span>نص الإعلان</span>
+        <textarea className="form-input min-h-32" value={body} onChange={event => setBody(event.target.value)} required minLength={5} maxLength={1200} placeholder="اكتب تفاصيل الإعلان للمشاركين..." />
+      </label>
+      <button className="primary-button" disabled={working} type="submit">{working ? "جاري الإرسال..." : "إرسال الإعلان"}</button>
+    </form>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
+    <div className="announcement-history">
+      <h3>سجل الإعلانات السابقة</h3>
+      {announcements.length === 0
+        ? <p className="notification-empty">لا توجد إعلانات سابقة.</p>
+        : announcements.map(item => <article className="announcement-history-item" key={item.id}>
+          <div><b>{item.title}</b><time>{new Date(item.createdAt * 1000).toLocaleString("ar-EG")}</time></div>
+          <p>{item.body}</p>
+          <small>تم حفظ الإشعار لـ {item.recipientCount} حسابًا</small>
+        </article>)}
+    </div>
+  </section>;
+}
 
 const statusLabels: Record<string, string> = {
   incomplete: "لم يستكمل البيانات",
@@ -62,8 +337,10 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   const canSeeParticipants = ["super_admin", "event_admin", "registration_admin"].includes(role);
   const canSeeCircles = ["super_admin", "event_admin", "circle_admin"].includes(role);
   const canSeeChats = ["super_admin", "event_admin", "chat_moderator"].includes(role);
+  const canSeeSupport = ["super_admin", "support_admin"].includes(role);
+  const canManageAnnouncements = ["super_admin", "event_admin"].includes(role);
   const isSuperAdmin = role === "super_admin";
-  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : "chats");
+  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats" | "support" | "announcements">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : canSeeChats ? "chats" : canSeeSupport ? "support" : "admins");
   const [items, setItems] = useState<AdminParticipant[]>([]);
   const [summary, setSummary] = useState<AdminParticipantSummary>({
     total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
@@ -185,7 +462,7 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         <div>
           <p className="text-sm font-bold text-forest">إدارة الحدث</p>
           <h1 className="mt-1 text-3xl font-black text-navy">لوحة الإدارة</h1>
-          <p className="mt-2 text-sm text-slate-500">إدارة طلبات الاشتراك والدوائر والقرعة والمحادثات.</p>
+          <p className="mt-2 text-sm text-slate-500">{role === "support_admin" ? "مساعدة المشاركين في مشاكل الدخول وكلمات المرور." : "إدارة طلبات الاشتراك والدوائر والقرعة والمحادثات."}</p>
         </div>
         <button className="secondary-button" type="button" onClick={onBack}>العودة لحسابي</button>
       </div>
@@ -218,10 +495,12 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         {canSeeParticipants && <button type="button" className={activeTab === "registrations" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("registrations")}>المشاركون والتسجيلات</button>}
         {canSeeCircles && <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>}
         {canSeeChats && <button type="button" className={activeTab === "chats" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("chats")}>المحادثات</button>}
+        {canSeeSupport && <button type="button" className={activeTab === "support" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("support")}>مساعدة المستخدمين</button>}
+        {canManageAnnouncements && <button type="button" className={activeTab === "announcements" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("announcements")}>الإعلانات والإشعارات</button>}
         {isSuperAdmin && <button type="button" className={activeTab === "admins" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("admins")}>إدارة المشرفين</button>}
       </div>
 
-      {activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
+      {activeTab === "announcements" && canManageAnnouncements ? <AnnouncementsPanel /> : activeTab === "support" && canSeeSupport ? <SupportPanel /> : activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
         <div className="admin-stats">
           {statCards.map(card => <div className="admin-stat" key={card.key}>
             <span>{card.label}</span>
@@ -309,7 +588,8 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
 
 function AdminRoles({ currentUid }: { currentUid: string }) {
   const [users, setUsers] = useState<AdminRoleUser[]>([]);
-  const [roleSelections, setRoleSelections] = useState<Record<string, "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator">>({});
+  type AssignableRole = "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "support_admin";
+  const [roleSelections, setRoleSelections] = useState<Record<string, AssignableRole>>({});
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | AdminParticipantStatus>("all");
@@ -331,7 +611,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }, [search, statusFilter, refresh]);
 
   async function assignRole(user: AdminRoleUser) {
-    const currentAssignableRole = user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin";
+    const currentAssignableRole: AssignableRole = user.isActive && user.role && ["super_admin", "event_admin", "registration_admin", "circle_admin", "chat_moderator", "support_admin"].includes(user.role) ? user.role as AssignableRole : "event_admin";
     const nextRole = roleSelections[user.uid] || currentAssignableRole;
     if (user.registrationStatus !== "approved") {
       setError("لا يمكن منح صلاحية إدارية إلا لمستخدم تم قبول اشتراكه.");
@@ -348,7 +628,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
   }
 
   async function revokeRole(user: AdminRoleUser) {
-    if (!user.role || !user.isActive || user.role === "super_admin" || user.uid === currentUid) return;
+    if (!user.role || !user.isActive || user.uid === currentUid) return;
     if (!window.confirm("هل تريد سحب صلاحية الإدارة من " + user.fullName + "؟")) return;
     setWorkingUid(user.uid); setError(""); setNotice("");
     try {
@@ -360,7 +640,7 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
     } finally { setWorkingUid(""); }
   }
 
-  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value === "chat_moderator" ? "مسؤول المحادثات" : value || "مشارك بدون صلاحية إدارية";
+  const roleName = (value: string | null) => value === "super_admin" ? "الأدمن الرئيسي" : value === "event_admin" ? "مساعد إدارة الحدث" : value === "registration_admin" ? "إدارة التسجيلات" : value === "circle_admin" ? "إدارة الدوائر والقرعة" : value === "chat_moderator" ? "مسؤول المحادثات" : value === "support_admin" ? "مساعدة المستخدمين وكلمات المرور" : value || "مشارك بدون صلاحية إدارية";
 
   return <div className="admin-page">
     <div className="admin-table-header"><div><h2>اختيار المشرفين من المستخدمين</h2><p className="mt-1 text-sm text-slate-500">كل الحسابات المسجلة تظهر هنا. اختر مسؤولية المستخدم من نفس الصف؛ منح الصلاحيات متاح للحسابات المقبولة فقط.</p></div><span>{users.length} مستخدم</span></div>
@@ -390,17 +670,19 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
               <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
               <td>{roleName(user.isActive ? user.role : null)}</td>
               <td>
-                <select className="role-row-select" value={roleSelections[user.uid] || (user.role === "event_admin" || user.role === "registration_admin" || user.role === "circle_admin" || user.role === "chat_moderator" ? user.role : "event_admin")} disabled={user.role === "super_admin" || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" }))}>
+                <select className="role-row-select" value={roleSelections[user.uid] || (user.isActive && user.role && ["super_admin", "event_admin", "registration_admin", "circle_admin", "chat_moderator", "support_admin"].includes(user.role) ? user.role as AssignableRole : "event_admin")} disabled={(user.role === "super_admin" && user.isActive) || user.uid === currentUid} onChange={event => setRoleSelections(current => ({ ...current, [user.uid]: event.target.value as AssignableRole }))}>
                   <option value="event_admin">مساعد إدارة الحدث</option>
                   <option value="registration_admin">إدارة التسجيلات</option>
                   <option value="circle_admin">إدارة الدوائر والقرعة</option>
                   <option value="chat_moderator">مسؤول المحادثات</option>
+                  <option value="support_admin">مساعدة المستخدمين وكلمات المرور</option>
+                  <option value="super_admin">Super Admin إضافي</option>
                 </select>
               </td>
               <td>
                 <div className="admin-actions">
-                  {user.role !== "super_admin" && user.uid !== currentUid && <button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid || user.registrationStatus !== "approved"} onClick={() => void assignRole(user)}>{workingUid === user.uid ? "حفظ..." : user.isActive ? "حفظ المسؤولية" : "تعيينه كمشرف"}</button>}
-                  {user.role && user.role !== "super_admin" && user.isActive && user.uid !== currentUid && <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === user.uid} onClick={() => void revokeRole(user)}>سحب</button>}
+                  {!(user.role === "super_admin" && user.isActive) && user.uid !== currentUid && <button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid || user.registrationStatus !== "approved"} onClick={() => void assignRole(user)}>{workingUid === user.uid ? "حفظ..." : user.isActive ? "حفظ المسؤولية" : "تعيينه كمشرف"}</button>}
+                  {user.role && user.isActive && user.uid !== currentUid && <button className="admin-action admin-action-rejected" type="button" disabled={workingUid === user.uid} onClick={() => void revokeRole(user)}>سحب</button>}
                   {user.registrationStatus !== "approved" && <small>بعد الموافقة يمكن تعيينه</small>}
                   {user.role === "super_admin" && <small>صلاحية محمية</small>}
                 </div>
@@ -409,7 +691,87 @@ function AdminRoles({ currentUid }: { currentUid: string }) {
         </tbody>
       </table>
     </div>
-    <p className="circle-helper">مسؤول المحادثات يستطيع مراجعة المحادثات والرد باسم بابانويل. مساعد إدارة الحدث يستطيع إدارة التسجيلات والدوائر والقرعة والمحادثات. لا يمكن ترقية أي مستخدم إلى أدمن رئيسي أو سحب صلاحيتك الحالية من هذه الشاشة.</p>
+    <p className="circle-helper">يمكن منح Super Admin إضافي أو تعيين مسؤول دعم محدود لإعادة تعيين كلمات مرور المشاركين. لا يمكن سحب صلاحيتك الحالية، ولا يمكن سحب صلاحية آخر Super Admin نشط.</p>
+  </div>;
+}
+
+function SupportPanel() {
+  const [users, setUsers] = useState<SupportUser[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [workingUid, setWorkingUid] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [resetDetails, setResetDetails] = useState<{ fullName: string; password: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    getSupportUsers(search)
+      .then(result => { if (active) setUsers(result.users || []); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "تعذر تحميل المستخدمين."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [search]);
+
+  async function resetPassword(user: SupportUser) {
+    if (!window.confirm("سيتم إنشاء كلمة مرور مؤقتة جديدة لـ " + user.fullName + " وإغلاق جلساته الحالية. شارك كلمة المرور معه بشكل خاص. هل تريد المتابعة؟")) return;
+    setWorkingUid(user.uid);
+    setError("");
+    setNotice("");
+    try {
+      const result = await resetAdminParticipantPassword(user.uid);
+      setResetDetails({ fullName: result.participant.fullName, password: result.temporaryPassword });
+      setNotice("تم إنشاء كلمة مرور مؤقتة للحساب.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إعادة تعيين كلمة المرور.");
+    } finally {
+      setWorkingUid("");
+    }
+  }
+
+  return <div className="admin-page">
+    <div className="admin-table-header">
+      <div><h2>مساعدة المستخدمين</h2><p className="mt-1 text-sm text-slate-500">ابحث عن المشارك وأنشئ كلمة مرور مؤقتة عند الحاجة. لا يستطيع مسؤول الدعم تغيير صلاحيات أو بيانات الحساب.</p></div>
+      <span>{users.length} نتيجة</span>
+    </div>
+    <form className="admin-filters" onSubmit={event => { event.preventDefault(); setSearch(searchInput.trim()); }}>
+      <label className="admin-search"><span>بحث بالاسم أو اسم المستخدم</span><input value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="اكتب الاسم أو اسم المستخدم"/></label>
+      <button className="primary-button admin-search-button" type="submit">بحث</button>
+      <button className="secondary-button" type="button" onClick={() => { setSearchInput(""); setSearch(""); }}>عرض الكل</button>
+    </form>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
+    <div className="admin-table-wrap">
+      <table className="admin-table">
+        <thead><tr><th>المشارك</th><th>حالة الاشتراك</th><th>الإجراء</th></tr></thead>
+        <tbody>
+          {loading ? <tr><td colSpan={3} className="admin-empty">جاري تحميل المستخدمين...</td></tr> :
+            users.length === 0 ? <tr><td colSpan={3} className="admin-empty">لا توجد نتائج مطابقة.</td></tr> :
+            users.map(user => <tr key={user.uid}>
+              <td><b>{user.fullName}</b><small dir="ltr">@{user.username}</small></td>
+              <td><span className={"admin-status admin-status-" + user.registrationStatus}>{adminStatusLabels[user.registrationStatus] || user.registrationStatus}</span></td>
+              <td><button className="admin-action admin-action-approved" type="button" disabled={workingUid === user.uid} onClick={() => void resetPassword(user)}>{workingUid === user.uid ? "جاري الإنشاء..." : "إعادة تعيين كلمة المرور"}</button></td>
+            </tr>)}
+        </tbody>
+      </table>
+    </div>
+    {resetDetails && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="support-reset-title">
+      <div className="auth-card w-full max-w-md">
+        <div className="auth-heading"><div className="feature-icon"><KeyRound size={22}/></div><h2 id="support-reset-title">كلمة المرور المؤقتة</h2><p>تم تغيير كلمة مرور {resetDetails.fullName}. انسخها وأرسلها له بشكل خاص.</p></div>
+        <input className="form-input text-center font-bold tracking-wider" dir="ltr" value={resetDetails.password} readOnly onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}/>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="secondary-button" type="button" onClick={() => setResetDetails(null)}>إغلاق</button>
+          <button className="primary-button" type="button" onClick={() => {
+            if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(resetDetails.password).then(() => setNotice("تم نسخ كلمة المرور المؤقتة.")).catch(() => setNotice("حدد كلمة المرور وانسخها يدويًا."));
+            else setNotice("حدد كلمة المرور وانسخها يدويًا.");
+          }}>نسخ كلمة المرور</button>
+        </div>
+        <p className="circle-helper mt-3">لن تظهر كلمة المرور مرة أخرى بعد إغلاق هذه النافذة. يستطيع المشارك تغييرها بعد الدخول.</p>
+      </div>
+    </div>}
   </div>;
 }
 
@@ -1062,6 +1424,7 @@ function App() {
 
   async function handleLogout() {
     setLoading(true);
+    await detachCurrentPushSubscription();
     await logoutParticipant();
     setProfile(null);
     setNotice("تم تسجيل الخروج.");
@@ -1087,6 +1450,7 @@ function App() {
       <div className="flex items-center gap-2">
         {profile ? <>
           <span className="hidden text-sm font-semibold text-slate-600 sm:inline">أهلاً، {profile.fullName}</span>
+          <NotificationCenter key={profile.uid} profile={profile}/>
           <button className="secondary-button" onClick={() => setPasswordDialogOpen(true)} type="button"><KeyRound size={16}/> تغيير كلمة المرور</button>
           {isAdminRole(profile.role) && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
           <button className="secondary-button" onClick={handleLogout} disabled={loading} type="button"><LogOut size={16} /> خروج</button>

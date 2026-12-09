@@ -1,9 +1,13 @@
 # Copy to .dev.vars for local Worker development.
 # Never commit .dev.vars or put real values in this example file.
 FIREBASE_API_KEY="YOUR_FIREBASE_WEB_API_KEY"
+INITIAL_ADMIN_SETUP_KEY="GENERATE_A_PRIVATE_ONE_TIME_SETUP_KEY"
 INDEX_PEPPER="GENERATE_A_RANDOM_BASE64_VALUE"
 SESSION_ENCRYPTION_KEY="GENERATE_A_DIFFERENT_RANDOM_BASE64_VALUE"
 
 # Optional. Required only for the admin-assisted password reset endpoint.
 # Store the complete service-account JSON as one escaped JSON string in .dev.vars.
 # FIREBASE_SERVICE_ACCOUNT_JSON="{\"type\":\"service_account\",...}"
+
+# Web Push private key. Generate a pair with: npm run vapid:generate
+VAPID_PRIVATE_KEY=""

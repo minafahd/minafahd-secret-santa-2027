@@ -1,7 +1,7 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
 const SESSION_KEY = "secretSanta2027Session";
 
-export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "photo_admin";
+export type AdminRole = "participant" | "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "support_admin";
 export type RegistrationStatus = "incomplete" | "pending" | "approved" | "rejected" | "suspended";
 export type AdminParticipantStatus = Exclude<RegistrationStatus, "incomplete">;
 
@@ -68,6 +68,13 @@ export type AdminCircleAssignment = {
   receiverUsername: string;
   receiverName: string;
 };
+export type SupportUser = {
+  uid: string;
+  username: string;
+  fullName: string;
+  registrationStatus: AdminParticipantStatus;
+};
+
 export type AdminRoleEntry = {
   uid: string;
   username: string;
@@ -257,10 +264,15 @@ export async function getAdminRoleUsers(search = "", status: "all" | AdminPartic
   return request<{ ok: boolean; users: AdminRoleUser[] }>("/admin/roles/users?" + params.toString());
 }
 
+export async function getSupportUsers(search = ""): Promise<{ ok: boolean; users: SupportUser[] }> {
+  const params = new URLSearchParams({ search });
+  return request<{ ok: boolean; users: SupportUser[] }>("/admin/support/users?" + params.toString());
+}
+
 export async function changeAdminRole(data: {
   action: "grant" | "revoke";
   username?: string;
-  role?: "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator";
+  role?: "super_admin" | "event_admin" | "registration_admin" | "circle_admin" | "chat_moderator" | "support_admin";
   uid?: string;
 }): Promise<{ ok: boolean; admin?: AdminRoleEntry }> {
   return request<{ ok: boolean; admin?: AdminRoleEntry }>("/admin/roles", {
@@ -380,5 +392,100 @@ export async function logoutParticipant(): Promise<void> {
     await request<{ ok: boolean }>("/auth/logout", { method: "POST", body: "{}" });
   } finally {
     sessionStorage.removeItem(SESSION_KEY);
+  }
+}
+
+
+export type NotificationItem = {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  href: string;
+  createdAt: number;
+  readAt: number | null;
+};
+
+export type PushSubscriptionInput = {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+};
+
+export type AdminAnnouncement = {
+  id: string;
+  title: string;
+  body: string;
+  createdAt: number;
+  recipientCount: number;
+};
+
+export async function getNotifications(): Promise<{
+  ok: boolean;
+  notifications: NotificationItem[];
+  unreadCount: number;
+}> {
+  return request<{ ok: boolean; notifications: NotificationItem[]; unreadCount: number }>("/notifications");
+}
+
+export async function markNotificationRead(id: string): Promise<{ ok: boolean }> {
+  return request("/notifications/read", {
+    method: "POST",
+    body: JSON.stringify({ id })
+  });
+}
+
+export async function markAllNotificationsRead(): Promise<{ ok: boolean }> {
+  return request("/notifications/read-all", {
+    method: "POST",
+    body: "{}"
+  });
+}
+
+export async function savePushSubscription(subscription: PushSubscriptionInput): Promise<{ ok: boolean }> {
+  return request("/notifications/subscriptions", {
+    method: "POST",
+    body: JSON.stringify({ subscription })
+  });
+}
+
+export async function removePushSubscription(endpoint: string): Promise<{ ok: boolean }> {
+  return request("/notifications/subscriptions/delete", {
+    method: "POST",
+    body: JSON.stringify({ endpoint })
+  });
+}
+
+export async function createAdminAnnouncement(title: string, body: string): Promise<{
+  ok: boolean;
+  announcement: AdminAnnouncement;
+  recipientCount: number;
+  pushAttempts: number;
+}> {
+  return request<{ ok: boolean; announcement: AdminAnnouncement; recipientCount: number; pushAttempts: number }>("/admin/announcements", {
+    method: "POST",
+    body: JSON.stringify({ title, body })
+  });
+}
+
+export async function getAdminAnnouncements(): Promise<{
+  ok: boolean;
+  announcements: AdminAnnouncement[];
+}> {
+  return request<{ ok: boolean; announcements: AdminAnnouncement[] }>("/admin/announcements");
+}
+
+export async function detachCurrentPushSubscription(): Promise<void> {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    if (!subscription) return;
+    try {
+      await removePushSubscription(subscription.endpoint);
+    } finally {
+      await subscription.unsubscribe();
+    }
+  } catch {
+    // Logging out must still work when the browser push service is unavailable.
   }
 }

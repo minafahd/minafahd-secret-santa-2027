@@ -12,8 +12,12 @@
 - قرعة آمنة مع معاينة النتيجة والتبديل قبل النشر.
 - إظهار نتيجة كل مشارك له وحده بعد نشر القرعة.
 - محادثة سرية بين طرفي كل هدية.
+- صندوق إشعارات داخل حساب كل مشارك، مع إشعارات تلقائية عند تحديث حالة التسجيل ونشر القرعة ووصول رسائل المحادثة.
+- إشعارات متصفح اختيارية بعد موافقة المستخدم، وإعلانات عامة يرسلها Super Admin أو Event Admin.
 - لوحة مسؤولين لمراجعة المحادثات وإرسال رسائل باسم بابانويل.
-- صلاحيات منفصلة للتسجيلات والدوائر والمحادثات.
+- صلاحيات منفصلة للتسجيلات والدوائر والمحادثات والدعم الفني.
+- حساب Super Admin افتراضي يتم إنشاؤه بأداة إعداد محمية لمرة واحدة.
+- دور Support Admin لمساعدة المشاركين في كلمات المرور فقط.
 - تغيير كلمة المرور للمستخدم، وإعادة تعيينها إداريًا عند إعداد Firebase Admin الاختياري.
 
 ## 2. المتطلبات
@@ -45,6 +49,14 @@ npm install
 ```bash
 cp .env.example .env.local
 ```
+
+لإعداد Push Notifications، أنشئ مفاتيح VAPID مرة واحدة من مجلد المشروع:
+
+```bash
+npm run vapid:generate
+```
+
+احتفظ بالمفتاح الخاص في مكان آمن. سنضع المفتاح العام في إعدادات Worker والواجهة، والمفتاح الخاص في Worker Secret فقط. تقدر تأجل الإعداد ده؛ صندوق الإشعارات الداخلي سيعمل بدونه، لكن Push للمتصفح لن يعمل.
 
 املأ قيم `VITE_FIREBASE_*` من إعدادات Web App. هذه قيم عامة خاصة بالواجهة، وليست مفتاح Service Account.
 
@@ -81,27 +93,11 @@ npx wrangler d1 create secret-santa-auth
 npx wrangler d1 migrations apply secret-santa-auth --remote
 ```
 
-أضف API Key الخاص بـ Firebase كـ Worker Secret:
-
-```bash
-npx wrangler secret put FIREBASE_API_KEY
-```
-
-ولّد قيمتين عشوائيتين مختلفتين، كل واحدة على حدة:
-
-```bash
-openssl rand -base64 32
-npx wrangler secret put INDEX_PEPPER
-
-openssl rand -base64 32
-npx wrangler secret put SESSION_ENCRYPTION_KEY
-```
-
-انسخ كل قيمة مولدة إلى طلب Wrangler المقابل. احتفظ بنسخة آمنة؛ لا تضع الأسرار داخل GitHub أو ملفات الواجهة.
+سنضيف أسرار Worker بعد نشره لأول مرة؛ لأن أمر `wrangler secret put` ينشئ إصدارًا جديدًا وينشره فورًا.
 
 ## 6. نشر الـ Worker والموقع
 
-انشر الـ Worker:
+انشر الـ Worker أول مرة:
 
 ```bash
 npm run worker:deploy
@@ -112,6 +108,29 @@ npm run worker:deploy
 ```bash
 VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
 ```
+
+أضف أسرار Worker الآن. لكل أمر سيطلب Wrangler القيمة ويقوم بنشر نسخة جديدة من Worker:
+
+```bash
+npx wrangler secret put FIREBASE_API_KEY
+openssl rand -base64 32
+npx wrangler secret put INDEX_PEPPER
+
+openssl rand -base64 32
+npx wrangler secret put SESSION_ENCRYPTION_KEY
+
+# احتفظ بنسخة من القيمة لاستخدامها في npm run bootstrap:admin
+openssl rand -hex 32
+npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
+```
+
+احتفظ بالأسرار في مكان آمن ولا ترفعها إلى GitHub. لإكمال Push Notifications، ضع المفتاح العام الناتج من `npm run vapid:generate` في `VAPID_PUBLIC_KEY` داخل `[vars]` في `wrangler.toml`، ونفسه في `VITE_VAPID_PUBLIC_KEY` داخل `.env.production`. ثم أضف المفتاح الخاص كـ Worker Secret:
+
+```bash
+npx wrangler secret put VAPID_PRIVATE_KEY
+```
+
+اجعل `VAPID_SUBJECT` عنوان تواصل حقيقيًا بصيغة `mailto:...` في `wrangler.toml`. لا ترفع المفتاح الخاص إلى GitHub، ولا تشارك ملف `.dev.vars`.
 
 ثم انشر قواعد Firestore وابنِ الواجهة وانشرها:
 
@@ -126,25 +145,29 @@ npx firebase-tools deploy --only hosting --project YOUR_FIREBASE_PROJECT_ID
 
 ## 7. إنشاء أول Super Admin
 
-لا توجد طريقة عامة تسمح لأي مشترك بتحويل نفسه إلى مسؤول. أول مسؤول يتم إنشاؤه من D1 بواسطة مالك المشروع فقط.
+بيانات الدخول الافتراضية للنسخة الجديدة:
 
-1. افتح الموقع المنشور وسجّل حساب المالك من نموذج التسجيل الطبيعي.
-2. احفظ اسم المستخدم وكلمة المرور في Password Manager.
-3. افتح Cloud Shell أو Terminal مسجلًا على نفس حساب Cloudflare الذي يحتوي قاعدة D1.
-4. من مجلد المشروع نفّذ:
+- Username: `superadmin`
+- Password: `admin12345678`
+
+هذه البيانات معلنة في المستودع العام بناءً على طلب صاحب المشروع؛ أي شخص يستطيع قراءة GitHub سيعرفها. غيّر كلمة المرور قبل مشاركة رابط الموقع مع المشاركين.
+
+بعد نشر Worker وHosting وضبط `.env.production` بعنوان Worker الجديد:
+
+1. تأكد أنك أضفت Secret باسم `INITIAL_ADMIN_SETUP_KEY` في Cloudflare باستخدام قيمة عشوائية خاصة بالنسخة الجديدة.
+2. افتح Cloud Shell من مجلد المشروع ونفّذ:
 
 ```bash
-bash scripts/bootstrap-super-admin.sh
+npm run bootstrap:admin
 ```
 
-5. أدخل اسم قاعدة D1، ثم Event ID، ثم اسم المستخدم الذي سجلت به.
-6. راجع نتيجة الأمر. يجب أن ترى:
-   - `registration_status = approved`
-   - `role = super_admin`
-   - `is_active = 1`
-7. اخرج من الموقع ثم سجل الدخول مرة أخرى. ستظهر لوحة الإدارة.
+3. أدخل مفتاح الإعداد وبيانات صاحب حساب الإدارة، ثم وافق على شروط الخصوصية.
+4. سيُنشئ الأمر حساب Firebase الأول، ثم يشغّل سكريبت D1.
+5. أدخل اسم قاعدة D1 وEvent ID ثم `superadmin`.
+6. تأكد من ظهور `approved`, `super_admin`, و`is_active = 1` في النتيجة.
+7. سجّل الدخول بالبيانات الافتراضية، ويمكنك الاحتفاظ بكلمة المرور أو تغييرها من زر **تغيير كلمة المرور**.
 
-السكريبت لا يطلب كلمة المرور ولا يقرأها أو يحفظها. كما أنه لن ينشئ أول Super Admin إذا كان هناك Super Admin نشط بالفعل لنفس الحدث.
+المستخدم العادي لا يستطيع تسجيل اسم `superadmin`؛ الاسم محجوز لأداة الإعداد التي تتطلب مفتاح Worker السري. ولا يمكن تشغيل الإعداد الأول إذا كان هناك Super Admin نشط بالفعل.
 
 ## 8. إضافة باقي المسؤولين
 
@@ -156,11 +179,13 @@ bash scripts/bootstrap-super-admin.sh
 | Registration Admin | مراجعة تسجيلات المشاركين |
 | Circle Admin | الدوائر والقرعة |
 | Chat Moderator | مراجعة المحادثات والرد باسم بابانويل |
+| Support Admin | البحث الأساسي عن المستخدمين وإعادة تعيين كلمات مرورهم فقط |
 
 لا تمنح صلاحيات إدارية إلا للأشخاص الموثوقين؛ بعض المسؤولين يمكنهم رؤية بيانات المشاركين أو المحادثات الخاصة.
 
 ## ملاحظات الأمان
 
+- كلمة المرور الافتراضية معلنة في GitHub؛ غيّرها قبل نشر الموقع للمشاركين.
 - لا ترفع ملفات JSON الخاصة بـ Service Account إلى GitHub.
 - لا تضع كلمات المرور أو مفاتيح Firebase أو Cloudflare في ملفات الواجهة.
 - ملف `.dev.vars` مخصص لأسرار التطوير المحلي، وهو مستثنى من Git.

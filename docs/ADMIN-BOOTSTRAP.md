@@ -1,96 +1,109 @@
 # First Super Admin Bootstrap
 
-This project intentionally has no public endpoint that lets a participant promote themselves to an admin. The first Super Admin is created by the trusted project owner through Cloudflare D1.
+## Starter account
 
-## Prerequisites
+A fresh installation can create its first administrator with the guided script:
 
-- The Firebase project, Worker, and D1 database are configured for this installation.
-- All migrations in the root `migrations/` directory are applied to the remote D1 database.
-- The Worker is deployed and the website is published.
-- The owner has completed a normal registration through the website.
-- The operator is logged in to the correct Cloudflare account with Wrangler.
+| Field | Starter value |
+|---|---|
+| Username | `superadmin` |
+| Password | `admin12345678` |
 
-## Step 1: Register the owner normally
+The credentials are intentionally fixed and committed to this public repository at the user's request. Anyone who can read the repository can know them. This is a convenience bootstrap, not a secure long-term password. Change it before sharing the new website with participants.
 
-1. Open the deployed website.
-2. Register the owner's account with a unique username and a strong password.
-3. Complete all required profile details and submit the registration.
-4. Keep the username. The account will initially have registration status `pending`.
+## Before running the bootstrap
 
-Do not use a password included in source code, chat, screenshot, terminal history, or a GitHub issue.
+Complete the normal deployment for a **new, separate installation**:
 
-## Step 2: Confirm the deployment settings
+- Create a new Firebase project and Web App.
+- Enable Firebase Authentication Email/Password and create Firestore.
+- Create a new Cloudflare D1 database and configure the new Worker in `wrangler.toml`.
+- Set `EVENT_ID`, `FIREBASE_PROJECT_ID`, `APP_ORIGINS`, and the D1 database name/ID for this installation.
+- Apply all migrations to the new D1 database.
+- Deploy the Worker and Hosting site.
+- Set the new Worker URL in `.env.production` as `VITE_API_BASE_URL`.
 
-Check these values before running the script:
+Never point this setup script at the existing live event's Firebase project, Worker, or D1 database. Use separate resources for the new website.
 
-- `wrangler.toml → EVENT_ID`
-- `firestore.rules → request.resource.data.eventId`
-- `wrangler.toml → database_name` and `database_id`
+## Add the one-time setup secret
 
-The event ID in the Worker and Firestore rules must be identical. The D1 database must have the root migrations applied.
-
-## Step 3: Run the one-time bootstrap script
-
-From the repository root:
+Generate a private setup key and add it to this installation's Worker:
 
 ```bash
-npx wrangler login
-bash scripts/bootstrap-super-admin.sh
+openssl rand -hex 32
+npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
 ```
 
-The script asks for:
-- D1 database name
-- Event ID
-- The registered owner's username
+Copy the generated value into Wrangler's prompt and keep it private. It is not the user's login password; it only authorizes the initial creation request for the reserved `superadmin` username. Do not put it into GitHub or source files.
 
-It validates the input format, then executes a remote D1 SQL command. It does not ask for or access the account password.
+## Create and promote the account
 
-The script performs the following actions:
-1. Confirms the username belongs to an active identity in this event.
-2. Records the initial approval in `participant_status_audit` and approves the owner in the private D1 participant index.
-3. Creates the `super_admin` role with the owner UID as both target and granting actor.
-4. Writes the initial grant to `admin_role_audit`.
-5. Prints a final result row for verification.
+From Cloud Shell, in the project root:
 
-The script deliberately creates the first Super Admin only when no active Super Admin exists for that event. If one already exists, the script does not create a second bootstrap administrator.
+```bash
+npm run bootstrap:admin
+```
 
-## Step 4: Verify login
+The script prompts for:
+- the private `INITIAL_ADMIN_SETUP_KEY`;
+- administrator full name, Egyptian mobile number, date of birth, and gender;
+- a short profile note and explicit consent confirmation.
 
-The final SQL output should show:
+It then:
+1. calls the new Worker registration endpoint with the reserved username `superadmin` and the published starter password;
+2. creates the Firebase Authentication account and its initial Firestore profile;
+3. starts `scripts/bootstrap-super-admin.sh`;
+4. promotes the new account to approved + `super_admin` in the new D1 database and writes an audit record.
 
-| Field | Expected value |
+When the second script prompts, enter:
+- the D1 database name from the new `wrangler.toml`;
+- the exact `EVENT_ID` from that file;
+- the username `superadmin`.
+
+Verify the last SQL result shows:
+
+| Field | Expected |
 |---|---|
-| username | The owner username entered in the script |
+| username | `superadmin` |
 | registration_status | `approved` |
 | role | `super_admin` |
 | is_active | `1` |
 
-Sign out of the website and sign in again. The account should open the Admin Dashboard.
+If account creation succeeds but the D1 promotion step fails, rerun `bash scripts/bootstrap-super-admin.sh` and complete that step. Do not rerun the registration command because the username is already reserved and created.
 
-## After bootstrap: grant other roles
+## Important safeguards
 
-Use **Admin Dashboard → Admin Management** while signed in as Super Admin. Only approved participants can be granted a role.
+- Normal public registration cannot claim the reserved username `superadmin`; the one-time setup key is required.
+- The Worker refuses to create the starter account if an active Super Admin already exists for the event.
+- The setup key is private and never stored in the repository.
+- The starter login itself is public by design; change the password before the website is open to participants.
+- The script does not modify any other Firebase project, Worker, or D1 database. Confirm your deployment target carefully.
 
-| Role | Scope |
+## Existing installation
+
+For an existing installation where an owner account is already registered, use:
+
+```bash
+bash scripts/bootstrap-super-admin.sh
+```
+
+This lower-level script only promotes the specified already-registered account. It does not create a Firebase Authentication account.
+
+## After setup: administrators
+
+A Super Admin can use **Admin Dashboard → إدارة المشرفين** to assign roles to approved participants:
+
+| Role | Access |
 |---|---|
-| `super_admin` | Full control; first role is created only through trusted D1 bootstrap |
-| `event_admin` | Participant review, circles, draw, and chat |
-| `registration_admin` | Registration review |
+| `super_admin` | Full control; multiple Super Admins are allowed |
+| `event_admin` | Participant review, circles, draws, and chats |
+| `registration_admin` | Registration review and password resets |
 | `circle_admin` | Circles and draw management |
-| `chat_moderator` | Read and reply to published participant chats |
+| `chat_moderator` | Published participant chats |
+| `support_admin` | Search basic participant details and reset participant passwords only |
 
-The browser does not write role data and cannot request its own promotion. The Worker checks the caller's role on every admin endpoint.
+A Super Admin can revoke another Super Admin only when at least one other active Super Admin remains. An account cannot revoke its own role from the panel.
 
-## Troubleshooting
+## Password reset setup
 
-- **No final row:** the username may not have completed registration, may be misspelled, or may belong to a different event ID.
-- **No admin dashboard after bootstrap:** verify that the final result shows `super_admin` and `is_active = 1`, then sign out and sign back in.
-- **Migration error:** check that `wrangler.toml` points to the intended D1 database and that the root `migrations/` directory is configured.
-- **An active Super Admin already exists:** use the existing Super Admin's Admin Management screen to grant additional roles. Do not rerun first-admin bootstrap to bypass role management.
-
-## Security
-
-- Do not add a public self-promotion endpoint.
-- Do not place passwords, service-account JSON, Firebase ID tokens, or Cloudflare secrets in Git.
-- D1 is private to the Worker. Do not grant browser access to `admin_roles` or the audit tables.
-- Keep the owner password in a password manager and enable appropriate account security on the provider accounts.
+Participant password reset requires a Google Cloud service account with Firebase Authentication Admin permissions. Configure its JSON as the Worker secret `FIREBASE_SERVICE_ACCOUNT_JSON`. Never commit the service-account JSON. Support Admin can reset participant accounts only; it cannot reset administrator accounts or change roles.

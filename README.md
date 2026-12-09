@@ -11,8 +11,11 @@ This repository is configured as a reusable starting point. Each organization sh
 - Separate participant circles for boys and girls.
 - Secure draw generation, admin preview, pre-publication swaps, and explicit draw publication.
 - Secret pair chats after publication, with an admin moderation view and messages sent as **Santa**.
-- Role-based administration: Super Admin, Event Admin, Registration Admin, Circle Admin, and Chat Moderator.
+- Role-based administration: multiple Super Admins, Event Admin, Registration Admin, Circle Admin, Chat Moderator, and a limited Support Admin.
+- First-install Super Admin bootstrap with the default username `superadmin` and the public starter password documented below.
 - Participant self-service password change and admin-assisted temporary password reset (the latter requires optional Firebase Admin credentials).
+- Per-user in-app notification inbox for registration updates, published draws, new secret-chat messages, and admin announcements.
+- Optional browser Push Notifications using standards-based Web Push; no Firebase Cloud Messaging or paid add-on required.
 - Progressive Web App shell and responsive Arabic RTL UI.
 
 ## Technology
@@ -23,14 +26,14 @@ This repository is configured as a reusable starting point. Each organization sh
 | Authentication | Firebase Authentication (Email/Password provider used internally) |
 | Profile document | Cloud Firestore |
 | Trusted backend | Cloudflare Worker |
-| Private identity, roles, sessions, event data | Cloudflare D1 |
+| Private identity, roles, sessions, event data, notification inbox, announcements, push subscriptions | Cloudflare D1 |
 | Static hosting | Firebase Hosting |
 | CI | GitHub Actions |
 
 ## Guides
 
 - [Arabic quick start and first Super Admin setup](docs/QUICK-START-AR.md)
-- [First Super Admin bootstrap details](docs/ADMIN-BOOTSTRAP.md)
+- [First Super Admin bootstrap and default credentials](docs/ADMIN-BOOTSTRAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Database schema](docs/DATABASE-SCHEMA.md)
 
@@ -127,19 +130,7 @@ Edit `wrangler.toml`:
 - `APP_ORIGINS`: comma-separated exact browser origins, normally `https://YOUR_PROJECT_ID.web.app,https://YOUR_PROJECT_ID.firebaseapp.com`
 - D1 name and ID as described above
 
-Add the required secrets. Wrangler prompts for each value; use values from your own Firebase project and generate two different random values:
-
-```bash
-npx wrangler secret put FIREBASE_API_KEY
-openssl rand -base64 32
-npx wrangler secret put INDEX_PEPPER
-openssl rand -base64 32
-npx wrangler secret put SESSION_ENCRYPTION_KEY
-```
-
-Paste the generated random values into the corresponding Wrangler prompts. Keep the two generated values different and store them in your organization's secure password/secrets manager. Losing either key can prevent the Worker from reading its private D1 identity/session data.
-
-Deploy the Worker:
+Deploy the Worker once:
 
 ```bash
 npm run worker:deploy
@@ -151,7 +142,25 @@ Wrangler prints the Worker URL. Set that URL in `.env.production` (create it fro
 VITE_API_BASE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev
 ```
 
+Now add the Worker secrets. Each `wrangler secret put` creates and deploys a new Worker version, so the Worker must exist first. Wrangler prompts for each value:
+
+```bash
+npx wrangler secret put FIREBASE_API_KEY
+openssl rand -base64 32
+npx wrangler secret put INDEX_PEPPER
+openssl rand -base64 32
+npx wrangler secret put SESSION_ENCRYPTION_KEY
+
+# Generate a private one-time setup key and keep a copy for the admin bootstrap command.
+openssl rand -hex 32
+npx wrangler secret put INITIAL_ADMIN_SETUP_KEY
+```
+
+Use values from your own Firebase project. Keep the two encryption/index keys different and store all generated secrets securely. Losing either key can prevent the Worker from reading its private D1 identity/session data. The setup key must be kept privately so you can enter it once when creating the first Super Admin.
+
 The Worker URL and `APP_ORIGINS` must match your deployment. If you add a custom domain, add its exact origin to `APP_ORIGINS` and redeploy the Worker.
+
+
 
 ## 6. Deploy Firestore rules and the website
 
@@ -170,31 +179,30 @@ Open the Firebase Hosting URL and verify that the landing page loads. Test regis
 
 ## 7. Create the first Super Admin
 
-There is intentionally **no public "make me an admin" button or API**. The first Super Admin is granted directly in D1 by the trusted project owner. After that, the Super Admin can grant and revoke the other admin roles through the website.
+Every fresh installation can create the same starter administrator through the guided setup command. This is a one-time owner action, not a public self-promotion API.
 
-1. Open your newly deployed website.
-2. Register the owner account using the normal registration form. Save the username and password in a password manager. Do not send passwords through GitHub, chat, screenshots, or source files.
-3. Complete the registration. The account initially appears as pending.
-4. In Cloud Shell or a terminal with Wrangler logged in to the same Cloudflare account, run:
+**Published starter login:**
+- Username: `superadmin`
+- Password: `admin12345678`
+
+These credentials are intentionally common and visible in this public repository because this starter project requests a fixed default. Anyone who can read the repository can know them. Change the password before sharing the deployed website with participants. Do not use this default on an internet-facing event without changing it.
+
+1. Confirm that `INITIAL_ADMIN_SETUP_KEY` was added in Step 5 and keep its value privately for this one-time setup command. Never commit the setup key.
+2. Complete the Worker and Hosting deployment steps above. Set the **new installation's** Worker URL in `.env.production` as `VITE_API_BASE_URL`.
+3. From Cloud Shell at the repository root, run:
 
    ```bash
-   bash scripts/bootstrap-super-admin.sh
+   npm run bootstrap:admin
    ```
 
-5. Enter the D1 database name, the event ID, and the registered username when prompted.
-6. Review the final D1 query result. It should show the owner username, `approved`, `super_admin`, and `is_active = 1`.
-7. Sign out of the website and sign in again. The account should open the admin dashboard.
+4. Enter the setup key and the first administrator's profile details when prompted. The command creates the Firebase Authentication account and profile using the documented starter login.
+5. The command then starts `scripts/bootstrap-super-admin.sh`. Enter the new D1 database name, the same event ID configured in `wrangler.toml`, and `superadmin`.
+6. Confirm that the final D1 result shows `approved`, `super_admin`, and `is_active = 1`.
+7. Sign in with the starter login. You may keep the password or change it from **تغيير كلمة المرور**. Strongly recommended: change it before publishing the site link publicly.
 
-The bootstrap script:
-- only selects an active account that already exists in this event's registration index;
-- approves that account in the private D1 registration index;
-- creates the first Super Admin only when the event has no active Super Admin;
-- writes an audit record;
-- does not ask for, read, or store the account password.
+The Worker reserves the `superadmin` username for the setup script. The setup key is required to create it, and the Worker refuses to bootstrap it if an active Super Admin already exists. The D1 promotion step writes an audit record. Run this flow only against a new installation with its own Firebase project, Worker, and D1 database.
 
-If the final query returns no matching user, complete registration first and verify the username and event ID. If an active Super Admin already exists, the script deliberately refuses to create a second first-admin account.
-
-See [docs/ADMIN-BOOTSTRAP.md](docs/ADMIN-BOOTSTRAP.md) for details.
+For an existing installation with an already registered owner, the lower-level `bash scripts/bootstrap-super-admin.sh` command remains available. See [docs/ADMIN-BOOTSTRAP.md](docs/ADMIN-BOOTSTRAP.md).
 
 ## 8. Manage additional administrators
 
@@ -207,6 +215,7 @@ After signing in as Super Admin, open **Admin Dashboard → Admin Management** a
 | Registration Admin | Participant registration review |
 | Circle Admin | Circles and draw preparation |
 | Chat Moderator | Read and respond to published Secret Santa chats |
+| Support Admin | Search basic participant identity details and reset participant passwords only |
 
 Do not promote someone unless they are trusted to access the data allowed by their role. Chat Moderators and Event Admins can read the participant conversations after a draw is published.
 
@@ -215,6 +224,12 @@ Do not promote someone unless they are trusted to access the data allowed by the
 Participants can change their own password after entering their current password. To let an administrator generate a temporary password for another participant, configure a Google Cloud service account with the Firebase Authentication Admin role and store its complete JSON as the Cloudflare Worker secret `FIREBASE_SERVICE_ACCOUNT_JSON`.
 
 Never commit that JSON file. This optional integration is not required for registration, login, draw, or chat.
+
+## Notifications and browser push
+
+The app stores in-app notifications in D1 for registration decisions, published draws, and admin announcements. Super Admin and Event Admin can send an announcement to pending and approved participants. Participants use the bell icon to view recent notifications and mark them as read.
+
+Browser push is optional and requires HTTPS, explicit permission from each participant, and VAPID keys. Generate a key pair with `npm run vapid:generate`. Set the public key as `VAPID_PUBLIC_KEY` in `wrangler.toml` and as `VITE_VAPID_PUBLIC_KEY` in the frontend build environment. Set the private key only with `npx wrangler secret put VAPID_PRIVATE_KEY`; never commit it. The Service Worker displays push messages and opens the site when clicked. If VAPID is not configured, the in-app inbox and automatic notification records still work.
 
 ## Local development
 
@@ -247,7 +262,7 @@ The app uses Firebase's hosted Authentication and Firestore APIs; a local D1 dat
 
 ## Cost notes
 
-This codebase avoids Firebase Storage, Firebase Cloud Functions, and Cloudflare R2. Firebase Hosting, Firebase Authentication, Firestore, Cloudflare Workers, and D1 still have provider quotas and plan terms that can change. Review current limits for your own accounts; do not enable billing or paid features unless you explicitly decide to.
+This codebase avoids Firebase Storage, Firebase Cloud Functions, Firebase Cloud Messaging, and Cloudflare R2. Browser push uses the standard Web Push protocol through the existing Cloudflare Worker and Service Worker. Firebase Hosting, Firebase Authentication, Firestore, Cloudflare Workers, and D1 still have provider quotas and plan terms that can change. Review current limits for your own accounts; do not enable billing or paid features unless you explicitly decide to.
 
 ## License
 

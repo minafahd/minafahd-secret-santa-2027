@@ -8,6 +8,8 @@ compatibility_date = "2026-12-06"
 FIREBASE_PROJECT_ID = "YOUR_FIREBASE_PROJECT_ID"
 EVENT_ID = "change-this-event-id"
 APP_ORIGINS = "https://YOUR_FIREBASE_PROJECT_ID.web.app,https://YOUR_FIREBASE_PROJECT_ID.firebaseapp.com"
+VAPID_PUBLIC_KEY = ""
+VAPID_SUBJECT = "mailto:admin@example.com"
 
 [[d1_databases]]
 binding = "AUTH_DB"
@@ -17,8 +19,10 @@ migrations_dir = "migrations"
 
 # Required Worker secrets (never commit them):
 # FIREBASE_API_KEY
+# INITIAL_ADMIN_SETUP_KEY (one-time reserved superadmin account creation)
 # INDEX_PEPPER
 # SESSION_ENCRYPTION_KEY
+# VAPID_PRIVATE_KEY (required only for browser Push Notifications)
 #
 # Optional Worker secret for admin-assisted password resets:
 # FIREBASE_SERVICE_ACCOUNT_JSON
