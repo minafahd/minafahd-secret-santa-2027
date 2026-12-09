@@ -1,3 +1,4 @@
+import { sendWebPush } from "./webpush.js";
 const POLICY="2027-v1", SESSION_TTL=1209600;
 const DEFAULT_ADMIN_USERNAME="superadmin", DEFAULT_ADMIN_PASSWORD="admin12345678";
 const eventId = env => String(env.EVENT_ID || "secret-santa-2027");
@@ -22,6 +23,236 @@ async function roleFor(env, uid) {
 }
 
 const ADMIN_STATUSES = new Set(["pending", "approved", "rejected", "suspended"]);
+
+
+const STATUS_NOTIFICATIONS = {
+  approved: { type: "registration_approved", title: "تم قبول طلب اشتراكك", body: "أصبحت مشاركتك مقبولة. تابع تفاصيل الحدث من حسابك." },
+  rejected: { type: "registration_rejected", title: "تحديث طلب الاشتراك", body: "تم تحديث حالة طلب الاشتراك. تواصل مع إدارة الحدث لمعرفة التفاصيل." },
+  suspended: { type: "registration_suspended", title: "تم إيقاف الحساب مؤقتًا", body: "تم إيقاف حسابك مؤقتًا. تواصل مع إدارة الحدث للمساعدة." },
+  pending: { type: "registration_pending", title: "طلب الاشتراك قيد المراجعة", body: "تمت إعادة طلب اشتراكك إلى انتظار مراجعة الإدارة." }
+};
+
+function validPushEndpoint(value) {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  let url;
+  try { url = new URL(value); } catch { return false; }
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase();
+  return host === "fcm.googleapis.com" ||
+    host === "updates.push.services.mozilla.com" ||
+    host.endsWith(".push.services.mozilla.com") ||
+    host === "web.push.apple.com" ||
+    host === "api.push.apple.com" ||
+    host === "wns.notify.windows.com" ||
+    host.endsWith(".notify.windows.com");
+}
+
+function pushConfigured(env) {
+  return Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.VAPID_SUBJECT);
+}
+
+async function sendSubscriptions(env, subscriptions, payload) {
+  if (!pushConfigured(env) || !subscriptions?.length) return 0;
+  let attempted = 0;
+  for (let start = 0; start < subscriptions.length; start += 20) {
+    const batch = subscriptions.slice(start, start + 20);
+    const results = await Promise.allSettled(batch.map(async subscription => {
+      attempted += 1;
+      const response = await sendWebPush({
+        endpoint: subscription.endpoint,
+        keys: { p256dh: subscription.p256dh, auth: subscription.auth }
+      }, payload, env);
+      if (response.status === 404 || response.status === 410) {
+        await env.AUTH_DB.prepare(
+          "DELETE FROM push_subscriptions WHERE event_id=? AND endpoint=?"
+        ).bind(eventId(env), subscription.endpoint).run();
+      } else if (!response.ok) {
+        console.warn("web_push_delivery_failed", response.status);
+      }
+      return response.ok;
+    }));
+    for (const result of results) {
+      if (result.status === "rejected") console.warn("web_push_delivery_error", String(result.reason));
+    }
+  }
+  return attempted;
+}
+
+async function isTestCircle(env, circleId) {
+  const circle = await env.AUTH_DB.prepare(
+    "SELECT is_test AS isTest FROM circles WHERE id=? AND event_id=?"
+  ).bind(circleId, eventId(env)).first();
+  return Number(circle?.isTest) === 1;
+}
+
+async function notifyChatParticipants(env, assignment, circleId, senderUid) {
+  try {
+    if (await isTestCircle(env, circleId)) return;
+    const recipients = senderUid
+      ? [senderUid === assignment.giverUid ? assignment.receiverUid : assignment.giverUid]
+      : [assignment.giverUid, assignment.receiverUid];
+    const uniqueRecipients = [...new Set(recipients)];
+    for (const uid of uniqueRecipients) {
+      try {
+        await notifyUser(env, uid, {
+          type: "chat_message",
+          title: "رسالة جديدة في المحادثة السرية",
+          body: "لديك رسالة جديدة في محادثة Secret Santa."
+        });
+      } catch (error) {
+        console.warn("chat_notification_failed", String(error));
+      }
+    }
+  } catch (error) {
+    console.warn("chat_notification_setup_failed", String(error));
+  }
+}
+
+async function notifyUser(env, uid, notification) {
+  const now = Math.floor(Date.now() / 1000);
+  const id = crypto.randomUUID();
+  await env.AUTH_DB.prepare(
+    "INSERT INTO notifications (id,event_id,uid,announcement_id,type,title,body,href,created_at) VALUES (?,?,?,NULL,?,?,?,?,?)"
+  ).bind(id, eventId(env), uid, notification.type, notification.title, notification.body, notification.href || "/", now).run();
+
+  try {
+    const rows = await env.AUTH_DB.prepare(
+      "SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE event_id=? AND uid=?"
+    ).bind(eventId(env), uid).all();
+    await sendSubscriptions(env, rows.results || [], {
+      title: notification.title, body: notification.body,
+      url: notification.href || "/", tag: notification.type
+    });
+  } catch (error) {
+    console.warn("notification_push_failed", String(error));
+  }
+  return id;
+}
+
+async function listNotifications(req, env, session) {
+  const [rows, count] = await Promise.all([
+    env.AUTH_DB.prepare(
+      "SELECT id,type,title,body,href,created_at AS createdAt,read_at AS readAt " +
+      "FROM notifications WHERE event_id=? AND uid=? ORDER BY created_at DESC LIMIT 40"
+    ).bind(eventId(env), session.uid).all(),
+    env.AUTH_DB.prepare(
+      "SELECT COUNT(*) AS unread FROM notifications WHERE event_id=? AND uid=? AND read_at IS NULL"
+    ).bind(eventId(env), session.uid).first()
+  ]);
+  return reply({ ok: true, notifications: rows.results || [], unreadCount: Number(count?.unread || 0) });
+}
+
+async function markNotificationRead(req, env, session) {
+  const body = await req.json();
+  const id = typeof body.id === "string" ? body.id.trim() : "";
+  if (!id || id.length > 100) return reply({ error: "INVALID_INPUT", message: "معرّف الإشعار غير صالح." }, 400);
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.prepare(
+    "UPDATE notifications SET read_at=? WHERE id=? AND event_id=? AND uid=? AND read_at IS NULL"
+  ).bind(now, id, eventId(env), session.uid).run();
+  return reply({ ok: true });
+}
+
+async function markAllNotificationsRead(env, session) {
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.prepare(
+    "UPDATE notifications SET read_at=? WHERE event_id=? AND uid=? AND read_at IS NULL"
+  ).bind(now, eventId(env), session.uid).run();
+  return reply({ ok: true });
+}
+
+async function savePushSubscription(req, env, session) {
+  const body = await req.json();
+  const subscription = body?.subscription || {};
+  const endpoint = subscription.endpoint;
+  const p256dh = subscription?.keys?.p256dh;
+  const auth = subscription?.keys?.auth;
+  if (!validPushEndpoint(endpoint) ||
+      typeof p256dh !== "string" || !/^[A-Za-z0-9_-]{80,120}$/.test(p256dh) ||
+      typeof auth !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(auth)) {
+    return reply({ error: "INVALID_SUBSCRIPTION", message: "بيانات إشعارات المتصفح غير صالحة." }, 400);
+  }
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  if (await limit(env, "push-subscription:" + session.uid, ip)) {
+    return reply({ error: "RATE_LIMITED", message: "محاولات كثيرة. حاول مرة أخرى بعد 15 دقيقة." }, 429);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  await env.AUTH_DB.prepare(
+    "INSERT INTO push_subscriptions (id,event_id,uid,endpoint,p256dh,auth,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) " +
+    "ON CONFLICT(event_id,endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=excluded.updated_at"
+  ).bind(crypto.randomUUID(), eventId(env), session.uid, endpoint, p256dh, auth, now, now).run();
+  return reply({ ok: true });
+}
+
+async function deletePushSubscription(req, env, session) {
+  const body = await req.json();
+  const endpoint = typeof body.endpoint === "string" ? body.endpoint : "";
+  if (!validPushEndpoint(endpoint)) return reply({ error: "INVALID_SUBSCRIPTION", message: "عنوان إشعارات المتصفح غير صالح." }, 400);
+  await env.AUTH_DB.prepare(
+    "DELETE FROM push_subscriptions WHERE event_id=? AND uid=? AND endpoint=?"
+  ).bind(eventId(env), session.uid, endpoint).run();
+  return reply({ ok: true });
+}
+
+async function createAdminAnnouncement(req, env, session) {
+  const role = await roleFor(env, session.uid);
+  if (!["super_admin", "event_admin"].includes(role)) {
+    return reply({ error: "FORBIDDEN", message: "إرسال إعلانات الحدث متاح للأدمن الرئيسي ومدير الحدث فقط." }, 403);
+  }
+  const body = await req.json();
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const message = typeof body.body === "string" ? body.body.trim() : "";
+  if (title.length < 4 || title.length > 100 || message.length < 5 || message.length > 1200) {
+    return reply({ error: "INVALID_ANNOUNCEMENT", message: "اكتب عنوانًا من 4 إلى 100 حرف ورسالة من 5 إلى 1200 حرف." }, 400);
+  }
+  const ip = req.headers.get("CF-Connecting-IP") || "unknown";
+  if (await limit(env, "announcement:" + session.uid, ip)) {
+    return reply({ error: "RATE_LIMITED", message: "تم إرسال إعلانات كثيرة. حاول مرة أخرى بعد 15 دقيقة." }, 429);
+  }
+  const id = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const result = await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare(
+      "INSERT INTO event_announcements (id,event_id,author_uid,title,body,created_at) VALUES (?,?,?,?,?,?)"
+    ).bind(id, eventId(env), session.uid, title, message, now),
+    env.AUTH_DB.prepare(
+      "INSERT INTO notifications (id,event_id,uid,announcement_id,type,title,body,href,created_at) " +
+      "SELECT lower(hex(randomblob(16))),?,p.uid,?,'announcement',?,?, '/', ? " +
+      "FROM participant_profiles p JOIN identity_map i ON i.uid=p.uid " +
+      "WHERE p.event_id=? AND i.registration_state='active' AND p.registration_status IN ('pending','approved')"
+    ).bind(eventId(env), id, title, message, now, eventId(env))
+  ]);
+  const recipientCount = Number(result?.[1]?.meta?.changes || 0);
+  let pushAttempts = 0;
+  try {
+    const subscriptions = await env.AUTH_DB.prepare(
+      "SELECT s.uid,s.endpoint,s.p256dh,s.auth FROM push_subscriptions s " +
+      "JOIN participant_profiles p ON p.uid=s.uid AND p.event_id=s.event_id " +
+      "JOIN identity_map i ON i.uid=s.uid " +
+      "WHERE s.event_id=? AND i.registration_state='active' AND p.registration_status IN ('pending','approved') LIMIT 1000"
+    ).bind(eventId(env)).all();
+    pushAttempts = await sendSubscriptions(env, subscriptions.results || [], {
+      title, body: message, url: "/", tag: "announcement-" + id
+    });
+  } catch (error) {
+    console.warn("announcement_push_failed", String(error));
+  }
+  return reply({ ok: true, announcement: { id, title, body: message, createdAt: now }, recipientCount, pushAttempts }, 201);
+}
+
+async function listAdminAnnouncements(env, session) {
+  const role = await roleFor(env, session.uid);
+  if (!["super_admin", "event_admin"].includes(role)) {
+    return reply({ error: "FORBIDDEN", message: "سجل إعلانات الحدث متاح للأدمن الرئيسي ومدير الحدث فقط." }, 403);
+  }
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT a.id,a.title,a.body,a.created_at AS createdAt,COUNT(n.id) AS recipientCount " +
+    "FROM event_announcements a LEFT JOIN notifications n ON n.announcement_id=a.id " +
+    "WHERE a.event_id=? GROUP BY a.id ORDER BY a.created_at DESC LIMIT 20"
+  ).bind(eventId(env)).all();
+  return reply({ ok: true, announcements: rows.results || [] });
+}
+
 
 async function indexParticipant(env, profile) {
   const now = Math.floor(Date.now() / 1000);
@@ -504,6 +735,7 @@ async function changeParticipantStatus(req, env, session) {
   ).bind(uid, eventId(env)).first();
   if (!target) return reply({ error: "PARTICIPANT_NOT_FOUND", message: "لم يتم العثور على طلب التسجيل." }, 404);
   if (target.registrationStatus !== status) {
+    const previousStatus = target.registrationStatus;
     const now = Math.floor(Date.now() / 1000);
     const auditReason = reason || "تعديل من لوحة الإدارة";
     await env.AUTH_DB.batch([
@@ -514,6 +746,11 @@ async function changeParticipantStatus(req, env, session) {
         "UPDATE participant_profiles SET registration_status=?,updated_at=? WHERE uid=? AND event_id=?"
       ).bind(status, now, uid, eventId(env))
     ]);
+    const notification = STATUS_NOTIFICATIONS[status];
+    if (notification && previousStatus !== status) {
+      try { await notifyUser(env, uid, notification); }
+      catch (error) { console.warn("registration_notification_failed", String(error)); }
+    }
   }
   const updated = await env.AUTH_DB.prepare(
     "SELECT uid,username,full_name AS fullName,phone,birth_date AS birthDate,gender,registration_status AS registrationStatus,initial_wishlist AS initialWishlist,created_at AS createdAt FROM participant_profiles WHERE uid=? AND event_id=?"
@@ -953,7 +1190,7 @@ async function publishAdminCircleDraw(req, env, session) {
   const circleId = typeof body.circleId === "string" ? body.circleId.trim() : "";
   if (!circleId) return reply({ error: "INVALID_INPUT", message: "معرّف الدائرة غير صالح." }, 400);
   const circle = await env.AUTH_DB.prepare(
-    "SELECT status,published_at AS publishedAt FROM circles WHERE id=? AND event_id=?"
+    "SELECT name,status,published_at AS publishedAt,is_test AS isTest FROM circles WHERE id=? AND event_id=?"
   ).bind(circleId, eventId(env)).first();
   if (!circle) return reply({ error: "CIRCLE_NOT_FOUND", message: "الدائرة غير موجودة." }, 404);
   if (circle.status !== "drawn") return reply({ error: "DRAW_NOT_READY", message: "نفّذ القرعة واعرض توزيعها أولاً." }, 409);
@@ -978,6 +1215,27 @@ async function publishAdminCircleDraw(req, env, session) {
     await env.AUTH_DB.prepare(
       "INSERT INTO circle_audit (event_id,circle_id,actor_uid,action,details,created_at) VALUES (?,?,?,'published',?,?)"
     ).bind(eventId(env), circleId, session.uid, JSON.stringify({ publishedAt: now, participantCount: Number(integrity.total) }), now).run();
+
+    if (Number(circle.isTest) !== 1) {
+      try {
+        const title = "القرعة جاهزة 🎁";
+        const message = "تم نشر القرعة في دائرة «" + circle.name + "». افتح حسابك لمعرفة الشخص المخصص لك.";
+        await env.AUTH_DB.prepare(
+          "INSERT INTO notifications (id,event_id,uid,announcement_id,type,title,body,href,created_at) " +
+          "SELECT lower(hex(randomblob(16))),?,cm.uid,NULL,'draw_published',?,?, '/', ? " +
+          "FROM circle_members cm JOIN participant_profiles p ON p.uid=cm.uid AND p.event_id=cm.event_id " +
+          "WHERE cm.circle_id=? AND cm.event_id=? AND p.registration_status='approved'"
+        ).bind(eventId(env), title, message, now, circleId, eventId(env)).run();
+        const subscriptions = await env.AUTH_DB.prepare(
+          "SELECT s.uid,s.endpoint,s.p256dh,s.auth FROM push_subscriptions s " +
+          "JOIN circle_members cm ON cm.uid=s.uid AND cm.event_id=s.event_id " +
+          "WHERE s.event_id=? AND cm.circle_id=?"
+        ).bind(eventId(env), circleId).all();
+        await sendSubscriptions(env, subscriptions.results || [], { title, body: message, url: "/", tag: "draw-" + circleId });
+      } catch (error) {
+        console.warn("draw_notification_failed", String(error));
+      }
+    }
     return reply({ ok: true, publishedAt: now, participantCount: Number(integrity.total) });
   } catch (error) {
     await env.AUTH_DB.prepare("UPDATE circles SET published_at=NULL WHERE id=? AND event_id=? AND published_at=0").bind(circleId, eventId(env)).run().catch(() => {});
@@ -1140,6 +1398,7 @@ async function sendChatMessage(req, env, session) {
   await env.AUTH_DB.prepare(
     "INSERT INTO secret_messages (id,circle_id,event_id,giver_uid,receiver_uid,sender_uid,body,created_at) VALUES (?,?,?,?,?,?,?,?)"
   ).bind(id, circleId, eventId(env), giverUid, assignment.receiverUid, session.uid, message, now).run();
+  await notifyChatParticipants(env, assignment, circleId, session.uid);
   return reply({ ok: true, message: { id, createdAt: now } }, 201);
 }
 
@@ -1161,6 +1420,7 @@ async function sendAdminChatMessage(req, env, session) {
   await env.AUTH_DB.prepare(
     "INSERT INTO secret_messages (id,circle_id,event_id,giver_uid,receiver_uid,sender_uid,body,created_at) VALUES (?,?,?,?,?,?,?,?)"
   ).bind(id, circleId, eventId(env), giverUid, assignment.receiverUid, SANTA_CHAT_SENDER_UID, message, now).run();
+  await notifyChatParticipants(env, assignment, circleId, null);
   return reply({ ok: true, message: { id, createdAt: now }, senderLabel: "بابانويل" }, 201);
 }
 
@@ -1172,7 +1432,14 @@ async function getSession(req,env){const h=req.headers.get("Authorization")||"";
 async function limit(env,key,ip){const k=await mac(env,key+":"+ip),n=Math.floor(Date.now()/1000),edge=n-900;await env.AUTH_DB.prepare("INSERT INTO auth_attempts(attempt_key,window_started_at,attempts) VALUES(?,?,1) ON CONFLICT(attempt_key) DO UPDATE SET attempts=CASE WHEN auth_attempts.window_started_at<? THEN 1 ELSE auth_attempts.attempts+1 END,window_started_at=CASE WHEN auth_attempts.window_started_at<? THEN excluded.window_started_at ELSE auth_attempts.window_started_at END").bind(k,n,edge,edge).run();const r=await env.AUTH_DB.prepare("SELECT attempts FROM auth_attempts WHERE attempt_key=?").bind(k).first();return Number(r?.attempts||0)>10;}
 async function register(req,env){const b=await req.json(),u=username(b.username),p=phone(b.phone),name=typeof b.fullName==="string"?b.fullName.trim():"",pw=typeof b.password==="string"?b.password:"",wish=typeof b.initialWishlist==="string"?b.initialWishlist.trim():"";if(!u)return reply({error:"INVALID_USERNAME",message:"اسم المستخدم من 3 إلى 24 حرفاً إنجليزياً أو رقماً، ويمكن استخدام . _ -."},400);if(u===DEFAULT_ADMIN_USERNAME){const setupKey=req.headers.get("X-Initial-Admin-Key")||"";if(!env.INITIAL_ADMIN_SETUP_KEY||!constantTimeTextEqual(setupKey,env.INITIAL_ADMIN_SETUP_KEY))return reply({error:"RESERVED_USERNAME",message:"اسم المستخدم superadmin محجوز لإنشاء المسؤول الأول من أداة الإعداد فقط."},403);const existingAdmin=await env.AUTH_DB.prepare("SELECT 1 AS found FROM admin_roles WHERE event_id=? AND role='super_admin' AND is_active=1 LIMIT 1").bind(eventId(env)).first();if(existingAdmin)return reply({error:"SUPER_ADMIN_ALREADY_EXISTS",message:"يوجد أدمن رئيسي بالفعل لهذا الحدث. لا يمكن تشغيل الإعداد الأول مرة أخرى."},409);if(pw!==DEFAULT_ADMIN_PASSWORD)return reply({error:"INVALID_DEFAULT_ADMIN_PASSWORD",message:"كلمة مرور حساب الإعداد الافتراضي غير مطابقة."},400);}if(pw.length<10||pw.length>128)return reply({error:"INVALID_PASSWORD",message:"كلمة المرور يجب ألا تقل عن 10 أحرف."},400);if(name.length<2||name.length>100)return reply({error:"INVALID_NAME",message:"اكتب الاسم بالكامل."},400);if(!p)return reply({error:"INVALID_PHONE",message:"أدخل رقم موبايل مصري صحيحاً."},400);if(!adult(b.birthDate))return reply({error:"AGE_RESTRICTION",message:"التسجيل متاح لمن بلغوا 18 سنة فقط."},400);if(!["male","female"].includes(b.gender))return reply({error:"INVALID_GENDER",message:"اختر النوع."},400);if(wish.length<3||wish.length>2000)return reply({error:"INVALID_WISHLIST",message:"اكتب قائمة أمنيات مختصرة."},400);if(b.consentAccepted!==true)return reply({error:"CONSENT_REQUIRED",message:"يجب الموافقة على الشروط وسياسة الخصوصية."},400);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"register",ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const ph=await mac(env,p),dup=await env.AUTH_DB.prepare("SELECT uid FROM identity_map WHERE username_normalized=? OR phone_hash=?").bind(u,ph).first();if(dup)return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);const alias="ss_"+b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[-_]/g,""),email=alias+"@"+env.FIREBASE_PROJECT_ID+".firebaseapp.com";let a;try{a=await firebase(env,"signUp",{email,password:pw});}catch(e){const m=String(e),msg=m.includes("WEAK_PASSWORD")?"كلمة المرور ضعيفة.":m.includes("OPERATION_NOT_ALLOWED")?"مزود المصادقة غير مفعل في Firebase.":"تعذر إنشاء الحساب. حاول مرة أخرى.";return reply({error:"REGISTRATION_FAILED",message:msg},400);}const now=Math.floor(Date.now()/1000);try{await env.AUTH_DB.prepare("INSERT INTO identity_map(uid,username_normalized,phone_hash,auth_email,registration_state,created_at,updated_at) VALUES(?,?,?,?, 'active',?,?)").bind(a.localId,u,ph,email,now,now).run();}catch{await delAuth(env,a.idToken);return reply({error:"DUPLICATE_ACCOUNT",message:"اسم المستخدم أو رقم الموبايل مسجل بالفعل."},409);}const createdAt=new Date().toISOString(),profile={uid:a.localId,eventId:eventId(env),username:u,fullName:name,phone:p,birthDate:b.birthDate,gender:b.gender,registrationStatus:"pending",initialWishlist:wish,policyVersion:POLICY,createdAt};if(!await writeProfile(env,a.idToken,profile)){await env.AUTH_DB.prepare("DELETE FROM identity_map WHERE uid=?").bind(a.localId).run();await delAuth(env,a.idToken);return reply({error:"PROFILE_CREATE_FAILED",message:"تعذر حفظ البيانات. لم يكتمل التسجيل."},503);}const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,a.localId,a),profile:indexedProfile});}
 async function login(req,env){const b=await req.json(),u=username(b.username),pw=typeof b.password==="string"?b.password:"";if(!u||!pw)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const ip=req.headers.get("CF-Connecting-IP")||"unknown";if(await limit(env,"login:"+u,ip))return reply({error:"RATE_LIMITED",message:"محاولات كثيرة. حاول بعد 15 دقيقة."},429);const row=await env.AUTH_DB.prepare("SELECT uid,auth_email FROM identity_map WHERE username_normalized=? AND registration_state='active'").bind(u).first();if(!row)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);let a;try{a=await firebase(env,"signInWithPassword",{email:row.auth_email,password:pw});}catch{return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);}if(a.localId!==row.uid)return reply({error:"INVALID_CREDENTIALS",message:"اسم المستخدم أو كلمة المرور غير صحيحة."},401);const profile=await readProfile(env,a.idToken,row.uid);if(!profile)return reply({error:"PROFILE_NOT_FOUND",message:"الحساب يحتاج إلى مراجعة الإدارة."},403);const indexedProfile=await indexParticipant(env,profile);return reply({ok:true,sessionToken:await newSession(env,row.uid,a),profile:indexedProfile});}
-export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));
+export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",allowed=env.APP_ORIGINS.split(",").map(x=>x.trim()),cors=new Headers();if(allowed.includes(origin)){cors.set("Access-Control-Allow-Origin",origin);cors.set("Access-Control-Allow-Methods","GET, POST, OPTIONS");cors.set("Access-Control-Allow-Headers","Content-Type, Authorization");cors.set("Access-Control-Max-Age","86400");cors.set("Vary","Origin");}const done=r=>{const h=new Headers(r.headers);cors.forEach((v,k)=>h.set(k,v));return new Response(r.body,{status:r.status,headers:h});};if(req.method==="OPTIONS")return allowed.includes(origin)?done(new Response(null,{status:204})):new Response(null,{status:403});if(origin&&!allowed.includes(origin))return reply({error:"ORIGIN_NOT_ALLOWED"},403);const path=new URL(req.url).pathname;try{if(path==="/health"&&req.method==="GET")return done(reply({ok:true,service:"secret-santa-2027-api",phase:2}));
+      if(path==="/notifications"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listNotifications(req,env,s));}
+      if(path==="/notifications/read"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await markNotificationRead(req,env,s));}
+      if(path==="/notifications/read-all"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await markAllNotificationsRead(env,s));}
+      if(path==="/notifications/subscriptions"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await savePushSubscription(req,env,s));}
+      if(path==="/notifications/subscriptions/delete"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await deletePushSubscription(req,env,s));}
+      if(path==="/admin/announcements"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminAnnouncements(env,s));}
+      if(path==="/admin/announcements"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await createAdminAnnouncement(req,env,s));}if(path==="/auth/register"&&req.method==="POST")return done(await register(req,env));if(path==="/auth/login"&&req.method==="POST")return done(await login(req,env));
       if(path==="/auth/password"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeOwnPassword(req,env,s));}if(path==="/auth/me"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));const p=await readProfile(env,s.idToken,s.uid);if(!p)return done(reply({error:"PROFILE_NOT_FOUND"},404));const indexedProfile=await indexParticipant(env,p);return done(reply({ok:true,profile:indexedProfile}));}if(path==="/admin/roles"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoles(env,s));}
       if(path==="/admin/roles/users"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminRoleUsers(req,env,s));}
       if(path==="/admin/support/users"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listSupportUsers(req,env,s));}
@@ -1182,7 +1449,7 @@ export default {async fetch(req,env){const origin=req.headers.get("Origin")||"",
         if(!s)return done(reply({error:"UNAUTHENTICATED"},401));
         const role=await roleFor(env,s.uid);
         if(role==="participant")return done(reply({error:"FORBIDDEN",message:"ليس لديك صلاحية دخول لوحة الإدارة."},403));
-        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="event_admin"?["participants:read","participants:approve","participants:reject","participants:suspend","circles:manage","draw:manage","chat:read","chat:send"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:send","chat:moderate"]:role==="support_admin"?["users:search","passwords:reset"]:["photos:moderate"]}));
+        return done(reply({ok:true,role,permissions:role==="super_admin"?["*"]:role==="event_admin"?["participants:read","participants:approve","participants:reject","participants:suspend","circles:manage","draw:manage","chat:read","chat:send"]:role==="registration_admin"?["participants:read","participants:approve","participants:reject","participants:suspend"]:role==="circle_admin"?["circles:manage","draw:manage"]:role==="chat_moderator"?["chat:read","chat:send","chat:moderate"]:role==="support_admin"?["users:search","passwords:reset"]:[]}));
       }
       if(path==="/admin/participants"&&req.method==="GET"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await listAdminParticipants(req,env,s));}
       if(path==="/admin/participants/status"&&req.method==="POST"){const s=await getSession(req,env);if(!s)return done(reply({error:"UNAUTHENTICATED"},401));return done(await changeParticipantStatus(req,env,s));}

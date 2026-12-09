@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type InputHTMLAttributes } from "react";
 import {
-  Gift, ShieldCheck, Users, MessageCircle, Camera, Bell, ArrowLeft,
+  Gift, ShieldCheck, Users, MessageCircle, Bell, ArrowLeft,
   Snowflake, LogIn, UserPlus, LogOut, Clock3, CheckCircle2, CircleAlert, Send, Shield, Trash2, GripVertical, KeyRound
 } from "lucide-react";
 import {
@@ -9,9 +9,11 @@ import {
   getAdminRoleUsers, getSupportUsers, changeAdminRole, deleteAdminCircle, getAdminCircleAssignments, swapAdminCircleAssignments, publishAdminCircleDraw,
   getMyChatThreads, getChatMessages, sendChatMessage, resetAdminParticipantPassword, changeOwnPassword,
   getAdminChatThreads, getAdminChatMessages, sendAdminChatMessage,
+  getNotifications, markNotificationRead, markAllNotificationsRead, savePushSubscription, removePushSubscription,
+  createAdminAnnouncement, getAdminAnnouncements, detachCurrentPushSubscription,
   type ParticipantProfile, type AdminRole, type AdminParticipant, type AdminParticipantStatus, type AdminParticipantSummary, type SupportUser,
   type AdminCircle, type MySecretAssignment, type CircleEligibleParticipant, type AdminCircleAssignment, type AdminRoleUser,
-  type SecretChatThread, type SecretChatMessage, type AdminChatThread
+  type SecretChatThread, type SecretChatMessage, type AdminChatThread, type NotificationItem, type AdminAnnouncement
 } from "./lib/api";
 
 type Screen = "home" | "login" | "register" | "admin";
@@ -25,10 +27,283 @@ const features = [
   { icon: Gift, title: "قائمة الأمنيات", desc: "جهّز قائمة الهدايا التي تحبها." },
   { icon: Users, title: "دوائر المشاركة", desc: "دوائر منفصلة للأولاد والبنات." },
   { icon: MessageCircle, title: "المحادثة السرية", desc: "تواصل نصي خاص بعد اعتماد القرعة." },
-  { icon: Camera, title: "Photo Booth", desc: "التقط صوراً واصنع ذكريات الاحتفال." },
-  { icon: Bell, title: "الإشعارات", desc: "تابع موافقات التسجيل وإعلانات الحدث." },
+  { icon: Bell, title: "الإشعارات", desc: "استقبل تحديثات التسجيل والقرعة والرسائل الجديدة وإعلانات الإدارة داخل الموقع أو على المتصفح." },
   { icon: ShieldCheck, title: "الخصوصية", desc: "نتيجة كل مشارك لا تظهر إلا لصاحبها." }
 ];
+
+
+
+const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY || "";
+
+function decodeVapidPublicKey(value: string): ArrayBuffer {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
+  const binary = window.atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
+}
+
+function arrayBufferToBase64Url(value: ArrayBuffer | null): string {
+  if (!value) return "";
+  const bytes = new Uint8Array(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function NotificationCenter({ profile }: { profile: ParticipantProfile }) {
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const [open, setOpen] = useState(false);
+  const [pushReady, setPushReady] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const unreadCount = items.filter(item => !item.readAt).length;
+
+  useEffect(() => {
+    let active = true;
+    const refreshNotifications = async () => {
+      try {
+        const result = await getNotifications();
+        if (active) {
+          setItems(result.notifications || []);
+          setLoadError("");
+        }
+      } catch (reason) {
+        if (active) setLoadError(reason instanceof Error ? reason.message : "تعذر تحميل الإشعارات.");
+      }
+    };
+    void refreshNotifications();
+    const poll = window.setInterval(() => { void refreshNotifications(); }, 30_000);
+
+    const checkPush = async () => {
+      if (!window.isSecureContext || !("serviceWorker" in navigator) ||
+          !("PushManager" in window) || !("Notification" in window)) {
+        if (active) setMessage("إشعارات المتصفح تحتاج HTTPS ومتصفحًا يدعم Push.");
+        return;
+      }
+      if (!VAPID_PUBLIC_KEY) {
+        if (active) setMessage("إشعارات المتصفح غير مفعّلة في إعدادات النسخة المنشورة.");
+        return;
+      }
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (!registration) {
+          if (active) setMessage("خدمة الموقع لم تجهز بعد. حدّث الصفحة ثم حاول مرة أخرى.");
+          return;
+        }
+        const subscription = await registration.pushManager.getSubscription();
+        if (!active) return;
+        setPushReady(true);
+        setPushEnabled(Boolean(subscription));
+        if (subscription) {
+          const json = subscription.toJSON();
+          const p256dh = json.keys?.p256dh || arrayBufferToBase64Url(subscription.getKey("p256dh"));
+          const auth = json.keys?.auth || arrayBufferToBase64Url(subscription.getKey("auth"));
+          if (p256dh && auth) {
+            await savePushSubscription({ endpoint: subscription.endpoint, keys: { p256dh, auth } });
+          }
+        }
+        if (Notification.permission === "denied") {
+          setMessage("إذن إشعارات المتصفح مرفوض من إعدادات المتصفح.");
+        } else {
+          setMessage("");
+        }
+      } catch (reason) {
+        if (active) setMessage(reason instanceof Error ? reason.message : "تعذر فحص إعدادات إشعارات المتصفح.");
+      }
+    };
+    void checkPush();
+
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [profile.uid]);
+
+  async function enablePush() {
+    setBusy(true);
+    setMessage("");
+    try {
+      if (Notification.permission === "denied") {
+        setMessage("اسمح بالإشعارات من إعدادات الموقع في المتصفح أولاً.");
+        return;
+      }
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      if (permission !== "granted") {
+        setMessage("لم يتم منح إذن إشعارات المتصفح.");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidPublicKey(VAPID_PUBLIC_KEY)
+      });
+      const p256dh = arrayBufferToBase64Url(subscription.getKey("p256dh"));
+      const auth = arrayBufferToBase64Url(subscription.getKey("auth"));
+      if (!p256dh || !auth) throw new Error("المتصفح لم يُرجع مفاتيح اشتراك الإشعارات.");
+      await savePushSubscription({ endpoint: subscription.endpoint, keys: { p256dh, auth } });
+      setPushEnabled(true);
+      setMessage("تم تفعيل إشعارات المتصفح على هذا الجهاز.");
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : "تعذر تفعيل إشعارات المتصفح.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disablePush() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription) {
+        await removePushSubscription(subscription.endpoint);
+        await subscription.unsubscribe();
+      }
+      setPushEnabled(false);
+      setMessage("تم إيقاف إشعارات المتصفح على هذا الجهاز.");
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : "تعذر إيقاف إشعارات المتصفح.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openNotification(item: NotificationItem) {
+    if (!item.readAt) {
+      try { await markNotificationRead(item.id); } catch { /* keep the notification visible */ }
+      setItems(current => current.map(value =>
+        value.id === item.id ? { ...value, readAt: Math.floor(Date.now() / 1000) } : value
+      ));
+    }
+    if (item.href && item.href.startsWith("/") && item.href !== "/") window.location.assign(item.href);
+  }
+
+  async function markAllRead() {
+    setBusy(true);
+    try {
+      await markAllNotificationsRead();
+      const now = Math.floor(Date.now() / 1000);
+      setItems(current => current.map(item => ({ ...item, readAt: item.readAt || now })));
+    } catch (reason) {
+      setLoadError(reason instanceof Error ? reason.message : "تعذر تحديث حالة الإشعارات.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="notification-center" dir="rtl">
+    <button
+      className="secondary-button notification-trigger"
+      type="button"
+      aria-label="فتح الإشعارات"
+      aria-expanded={open}
+      onClick={() => setOpen(value => !value)}
+    >
+      <Bell size={17}/>
+      {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+    </button>
+    {open && <div className="notification-dropdown">
+      <div className="notification-dropdown-heading">
+        <div><b>الإشعارات</b><small>{unreadCount} غير مقروء</small></div>
+        <button type="button" onClick={() => void markAllRead()} disabled={!unreadCount || busy}>تحديد الكل كمقروء</button>
+      </div>
+      <div className="notification-list">
+        {loadError && <p className="notification-empty">{loadError}</p>}
+        {!loadError && items.length === 0 && <p className="notification-empty">لا توجد إشعارات حتى الآن.</p>}
+        {items.map(item => <button
+          key={item.id}
+          type="button"
+          className={item.readAt ? "notification-item" : "notification-item notification-item-unread"}
+          onClick={() => void openNotification(item)}
+        >
+          <span className="notification-item-heading"><b>{item.title}</b><time>{new Date(item.createdAt * 1000).toLocaleString("ar-EG")}</time></span>
+          <span className="notification-item-body">{item.body}</span>
+        </button>)}
+      </div>
+      <div className="notification-push-settings">
+        <div><b>إشعارات المتصفح</b><small>{message || (pushEnabled ? "مفعّلة على هذا الجهاز" : "اختيارية، وتعمل حتى عند إغلاق الموقع")}</small></div>
+        {pushEnabled
+          ? <button type="button" className="secondary-button" disabled={busy} onClick={() => void disablePush()}>{busy ? "..." : "إيقاف"}</button>
+          : <button type="button" className="primary-button" disabled={busy || !pushReady || (typeof Notification !== "undefined" && Notification.permission === "denied")} onClick={() => void enablePush()}>{busy ? "..." : "تفعيل"}</button>}
+      </div>
+    </div>}
+  </div>;
+}
+
+function AnnouncementsPanel() {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function loadAnnouncements() {
+    try {
+      const result = await getAdminAnnouncements();
+      setAnnouncements(result.announcements || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر تحميل سجل الإعلانات.");
+    }
+  }
+
+  useEffect(() => { void loadAnnouncements(); }, []);
+
+  async function submitAnnouncement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!window.confirm("سيتم إرسال هذا الإعلان إلى كل الحسابات المقبولة والطلبات المنتظرة. هل تريد المتابعة؟")) return;
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await createAdminAnnouncement(title, body);
+      setNotice("تم إرسال الإعلان وحفظه. عدد المستلمين: " + result.recipientCount +
+        ". محاولات إشعارات المتصفح: " + result.pushAttempts + ".");
+      setTitle("");
+      setBody("");
+      await loadAnnouncements();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إرسال الإعلان.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <section className="announcement-workspace" dir="rtl">
+    <div className="announcement-intro">
+      <h2>إعلانات الحدث</h2>
+      <p>اكتب إعلانًا ليظهر في صندوق الإشعارات داخل حسابات المشاركين، ويصل كإشعار متصفح للأجهزة التي فعّلت Push.</p>
+    </div>
+    <form className="announcement-form" onSubmit={submitAnnouncement}>
+      <label className="field-label"><span>عنوان الإعلان</span>
+        <input className="form-input" value={title} onChange={event => setTitle(event.target.value)} required minLength={4} maxLength={100} placeholder="مثال: موعد الاحتفال" />
+      </label>
+      <label className="field-label"><span>نص الإعلان</span>
+        <textarea className="form-input min-h-32" value={body} onChange={event => setBody(event.target.value)} required minLength={5} maxLength={1200} placeholder="اكتب تفاصيل الإعلان للمشاركين..." />
+      </label>
+      <button className="primary-button" disabled={working} type="submit">{working ? "جاري الإرسال..." : "إرسال الإعلان"}</button>
+    </form>
+    {error && <div className="notice-error"><CircleAlert size={18}/>{error}</div>}
+    {notice && <div className="notice-success"><CheckCircle2 size={18}/>{notice}</div>}
+    <div className="announcement-history">
+      <h3>سجل الإعلانات السابقة</h3>
+      {announcements.length === 0
+        ? <p className="notification-empty">لا توجد إعلانات سابقة.</p>
+        : announcements.map(item => <article className="announcement-history-item" key={item.id}>
+          <div><b>{item.title}</b><time>{new Date(item.createdAt * 1000).toLocaleString("ar-EG")}</time></div>
+          <p>{item.body}</p>
+          <small>تم حفظ الإشعار لـ {item.recipientCount} حسابًا</small>
+        </article>)}
+    </div>
+  </section>;
+}
 
 const statusLabels: Record<string, string> = {
   incomplete: "لم يستكمل البيانات",
@@ -63,8 +338,9 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
   const canSeeCircles = ["super_admin", "event_admin", "circle_admin"].includes(role);
   const canSeeChats = ["super_admin", "event_admin", "chat_moderator"].includes(role);
   const canSeeSupport = ["super_admin", "support_admin"].includes(role);
+  const canManageAnnouncements = ["super_admin", "event_admin"].includes(role);
   const isSuperAdmin = role === "super_admin";
-  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats" | "support">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : canSeeChats ? "chats" : canSeeSupport ? "support" : "admins");
+  const [activeTab, setActiveTab] = useState<"registrations" | "circles" | "admins" | "chats" | "support" | "announcements">(canSeeParticipants ? "registrations" : canSeeCircles ? "circles" : canSeeChats ? "chats" : canSeeSupport ? "support" : "admins");
   const [items, setItems] = useState<AdminParticipant[]>([]);
   const [summary, setSummary] = useState<AdminParticipantSummary>({
     total: 0, pending: 0, approved: 0, rejected: 0, suspended: 0
@@ -220,10 +496,11 @@ function AdminDashboard({ onBack, role, currentUid }: { onBack: () => void; role
         {canSeeCircles && <button type="button" className={activeTab === "circles" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("circles")}>الدوائر والقرعة</button>}
         {canSeeChats && <button type="button" className={activeTab === "chats" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("chats")}>المحادثات</button>}
         {canSeeSupport && <button type="button" className={activeTab === "support" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("support")}>مساعدة المستخدمين</button>}
+        {canManageAnnouncements && <button type="button" className={activeTab === "announcements" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("announcements")}>الإعلانات والإشعارات</button>}
         {isSuperAdmin && <button type="button" className={activeTab === "admins" ? "admin-tab admin-tab-active" : "admin-tab"} onClick={() => setActiveTab("admins")}>إدارة المشرفين</button>}
       </div>
 
-      {activeTab === "support" && canSeeSupport ? <SupportPanel /> : activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
+      {activeTab === "announcements" && canManageAnnouncements ? <AnnouncementsPanel /> : activeTab === "support" && canSeeSupport ? <SupportPanel /> : activeTab === "chats" && canSeeChats ? <AdminChats /> : activeTab === "circles" && canSeeCircles ? <AdminCircles /> : activeTab === "admins" && isSuperAdmin ? <AdminRoles currentUid={currentUid} /> : canSeeParticipants ? <>
         <div className="admin-stats">
           {statCards.map(card => <div className="admin-stat" key={card.key}>
             <span>{card.label}</span>
@@ -1147,6 +1424,7 @@ function App() {
 
   async function handleLogout() {
     setLoading(true);
+    await detachCurrentPushSubscription();
     await logoutParticipant();
     setProfile(null);
     setNotice("تم تسجيل الخروج.");
@@ -1172,6 +1450,7 @@ function App() {
       <div className="flex items-center gap-2">
         {profile ? <>
           <span className="hidden text-sm font-semibold text-slate-600 sm:inline">أهلاً، {profile.fullName}</span>
+          <NotificationCenter key={profile.uid} profile={profile}/>
           <button className="secondary-button" onClick={() => setPasswordDialogOpen(true)} type="button"><KeyRound size={16}/> تغيير كلمة المرور</button>
           {isAdminRole(profile.role) && <button className="secondary-button" onClick={() => setScreen("admin")} type="button"><ShieldCheck size={16}/> لوحة الإدارة</button>}
           <button className="secondary-button" onClick={handleLogout} disabled={loading} type="button"><LogOut size={16} /> خروج</button>

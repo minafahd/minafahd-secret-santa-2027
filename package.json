@@ -10,7 +10,9 @@
     "typecheck": "tsc -b --pretty",
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",
-    "bootstrap:admin": "node scripts/bootstrap-super-admin.mjs"
+    "bootstrap:admin": "node scripts/bootstrap-super-admin.mjs",
+    "vapid:generate": "node scripts/generate-vapid-keys.mjs",
+    "test:webpush": "node scripts/test-webpush.mjs"
   },
   "dependencies": {
     "firebase": "^11.10.0",

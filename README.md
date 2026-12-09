@@ -14,6 +14,8 @@ This repository is configured as a reusable starting point. Each organization sh
 - Role-based administration: multiple Super Admins, Event Admin, Registration Admin, Circle Admin, Chat Moderator, and a limited Support Admin.
 - First-install Super Admin bootstrap with the default username `superadmin` and the public starter password documented below.
 - Participant self-service password change and admin-assisted temporary password reset (the latter requires optional Firebase Admin credentials).
+- Per-user in-app notification inbox for registration updates, published draws, new secret-chat messages, and admin announcements.
+- Optional browser Push Notifications using standards-based Web Push; no Firebase Cloud Messaging or paid add-on required.
 - Progressive Web App shell and responsive Arabic RTL UI.
 
 ## Technology
@@ -24,7 +26,7 @@ This repository is configured as a reusable starting point. Each organization sh
 | Authentication | Firebase Authentication (Email/Password provider used internally) |
 | Profile document | Cloud Firestore |
 | Trusted backend | Cloudflare Worker |
-| Private identity, roles, sessions, event data | Cloudflare D1 |
+| Private identity, roles, sessions, event data, notification inbox, announcements, push subscriptions | Cloudflare D1 |
 | Static hosting | Firebase Hosting |
 | CI | GitHub Actions |
 
@@ -223,6 +225,12 @@ Participants can change their own password after entering their current password
 
 Never commit that JSON file. This optional integration is not required for registration, login, draw, or chat.
 
+## Notifications and browser push
+
+The app stores in-app notifications in D1 for registration decisions, published draws, and admin announcements. Super Admin and Event Admin can send an announcement to pending and approved participants. Participants use the bell icon to view recent notifications and mark them as read.
+
+Browser push is optional and requires HTTPS, explicit permission from each participant, and VAPID keys. Generate a key pair with `npm run vapid:generate`. Set the public key as `VAPID_PUBLIC_KEY` in `wrangler.toml` and as `VITE_VAPID_PUBLIC_KEY` in the frontend build environment. Set the private key only with `npx wrangler secret put VAPID_PRIVATE_KEY`; never commit it. The Service Worker displays push messages and opens the site when clicked. If VAPID is not configured, the in-app inbox and automatic notification records still work.
+
 ## Local development
 
 1. Copy `.env.example` to `.env.local` and set Firebase Web App values.
@@ -254,7 +262,7 @@ The app uses Firebase's hosted Authentication and Firestore APIs; a local D1 dat
 
 ## Cost notes
 
-This codebase avoids Firebase Storage, Firebase Cloud Functions, and Cloudflare R2. Firebase Hosting, Firebase Authentication, Firestore, Cloudflare Workers, and D1 still have provider quotas and plan terms that can change. Review current limits for your own accounts; do not enable billing or paid features unless you explicitly decide to.
+This codebase avoids Firebase Storage, Firebase Cloud Functions, Firebase Cloud Messaging, and Cloudflare R2. Browser push uses the standard Web Push protocol through the existing Cloudflare Worker and Service Worker. Firebase Hosting, Firebase Authentication, Firestore, Cloudflare Workers, and D1 still have provider quotas and plan terms that can change. Review current limits for your own accounts; do not enable billing or paid features unless you explicitly decide to.
 
 ## License
 

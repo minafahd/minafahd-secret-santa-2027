@@ -14,7 +14,12 @@ jobs:
       - run: npm install
       - run: npm run typecheck
       - run: node --check worker/src/index.js
+      - run: node --check worker/src/webpush.js
+      - run: node scripts/test-webpush.mjs
       - run: bash -n scripts/bootstrap-super-admin.sh
       - run: node --check scripts/bootstrap-super-admin.mjs
+      - run: node --check scripts/generate-vapid-keys.mjs
+      - run: node --check scripts/test-webpush.mjs
       - run: python3 scripts/test-migration-0007.py
+      - run: python3 scripts/test-migration-0008.py
       - run: npm run build
